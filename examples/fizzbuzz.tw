@@ -1,0 +1,11 @@
+;; FizzBuzz in TENGWAR
+;; Note the token efficiency vs Python/JS equivalent
+
+(:= fizzbuzz (λ #n
+  (? (= (% #n 15) 0) "FizzBuzz"
+    (? (= (% #n 3) 0) "Fizz"
+      (? (= (% #n 5) 0) "Buzz"
+        (to-str #n))))))
+
+(map fizzbuzz (range 1 31)) → #results
+(map (λ #r (println #r)) #results)

@@ -1,0 +1,21 @@
+;; Quicksort in TENGWAR
+;; Demonstrates recursion, vector ops, and functional style
+
+(↺ qsort (λ #xs
+  (? (empty? #xs) ⟦⟧
+    (>>
+      (head #xs) → #pivot
+      (tail #xs) → #rest
+      (filter (λ #x (< #x #pivot)) #rest) → #lo
+      (filter (λ #x (>= #x #pivot)) #rest) → #hi
+      (concat (concat (qsort #lo) ⟦#pivot⟧) (qsort #hi))))))
+
+;; Test
+⟦38 27 43 3 9 82 10⟧ → #data
+(println "Input: " #data)
+(println "Sorted:" (qsort #data))
+
+;; Sort strings by length
+(:= words ⟦"banana" "fig" "apple" "kiwi" "elderberry"⟧)
+(println "Words:" words)
+(println "By length:" (sort words (λ #w (len #w))))

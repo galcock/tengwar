@@ -1,0 +1,50 @@
+;; Data Pipeline Example
+;; Shows how an AI agent would write a data transformation
+
+;; Simulated dataset
+(:= data ⟦
+  ⟨"Alice" 92 "A"⟩
+  ⟨"Bob" 78 "B"⟩
+  ⟨"Carol" 95 "A"⟩
+  ⟨"Dave" 61 "D"⟩
+  ⟨"Eve" 88 "B"⟩
+  ⟨"Frank" 45 "F"⟩
+  ⟨"Grace" 73 "C"⟩
+⟧)
+
+;; Extract scores
+(:= scores (map (λ #row (nth #row 1)) data))
+(println "Scores:" scores)
+
+;; Compute statistics
+(:= n (len scores))
+(:= total (reduce (λ #a #b (+ #a #b)) 0 scores))
+(:= mean (/ total n))
+(println "Count:" n)
+(println "Total:" total)
+(println "Mean:" mean)
+
+;; Find passing students (score >= 70)
+(:= passing (filter (λ #row (>= (nth #row 1) 70)) data))
+(:= pass-names (map (λ #row (fst #row)) passing))
+(println "Passing:" pass-names)
+
+;; Find failing students
+(:= failing (filter (λ #row (< (nth #row 1) 70)) data))
+(:= fail-names (map (λ #row (fst #row)) failing))
+(println "Failing:" fail-names)
+
+;; Grade distribution
+(:= count-grade (λ #grade
+  (len (filter (λ #row (= (nth #row 2) #grade)) data))))
+(println "\nGrade Distribution:")
+(println "  A:" (count-grade "A"))
+(println "  B:" (count-grade "B"))
+(println "  C:" (count-grade "C"))
+(println "  D:" (count-grade "D"))
+(println "  F:" (count-grade "F"))
+
+;; Top performer
+(:= sorted-data (sort data (λ #row (nth #row 1))))
+(:= top (get (reverse sorted-data) 0))
+(println "\nTop performer:" (fst top) "with score" (nth top 1))

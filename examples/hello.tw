@@ -1,0 +1,4 @@
+;; TENGWAR Hello World
+;; The simplest possible program
+
+(println "Hello from TENGWAR — the symbolic language forged for machine intelligence.")

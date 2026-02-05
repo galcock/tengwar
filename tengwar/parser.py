@@ -1,0 +1,368 @@
+"""
+TENGWAR Parser
+
+Transforms token stream into AST. The syntax is strict prefix notation
+with explicit structure — no ambiguity, no operator precedence needed.
+
+Grammar (simplified):
+    program   := expr*
+    expr      := atom | list | bind_expr | tuple | vector
+    atom      := INT | FLOAT | STRING | TRUE | FALSE | SYMBOL | HASH_ID | ADDR_REF | UNIT
+    list      := '(' head expr* ')'
+    bind_expr := expr '→' target
+    tuple     := '⟨' expr* '⟩'
+    vector    := '⟦' expr* '⟧'
+    head      := LAMBDA | COND | MATCH | SEQ | PARALLEL | MODULE | RECURSE
+               | DEFINE | TYPE | PROOF | EFFECT | MUTATE | IMPORT | operator | expr
+    operator  := + | - | * | / | % | = | != | < | > | <= | >= | & | |
+"""
+from typing import List, Optional, Tuple as PyTuple
+from .lexer import Token, TokenType
+from .ast_nodes import *
+from .errors import ParseError
+
+
+class Parser:
+    def __init__(self, tokens: List[Token]):
+        self.tokens = tokens
+        self.pos = 0
+
+    def peek(self) -> Token:
+        return self.tokens[self.pos]
+
+    def peek_type(self) -> TokenType:
+        return self.tokens[self.pos].type
+
+    def advance(self) -> Token:
+        tok = self.tokens[self.pos]
+        self.pos += 1
+        return tok
+
+    def expect(self, type: TokenType) -> Token:
+        tok = self.advance()
+        if tok.type != type:
+            raise ParseError(
+                f"Expected {type.name}, got {tok.type.name} ({tok.value!r})",
+                tok.line, tok.col
+            )
+        return tok
+
+    def at_end(self) -> bool:
+        return self.peek_type() == TokenType.EOF
+
+    def parse(self) -> Program:
+        """Parse full program"""
+        body = []
+        while not self.at_end():
+            if self.peek_type() == TokenType.COMMENT:
+                self.advance()  # skip comments at top level
+                continue
+            expr = self.parse_expr()
+            if expr is not None:
+                # Check for bind: expr → target
+                if not self.at_end() and self.peek_type() == TokenType.ARROW:
+                    expr = self.parse_bind(expr)
+                body.append(expr)
+        return Program(body=body, type=None)
+
+    def parse_expr(self) -> ASTNode:
+        """Parse a single expression"""
+        tok = self.peek()
+
+        # Skip comments
+        while tok.type == TokenType.COMMENT:
+            self.advance()
+            tok = self.peek()
+
+        if tok.type == TokenType.LPAREN:
+            return self.parse_list()
+        elif tok.type == TokenType.LANGLE:
+            return self.parse_tuple()
+        elif tok.type == TokenType.LBRACKET:
+            return self.parse_vector()
+        elif tok.type == TokenType.UNIT:
+            self.advance()
+            return UnitLit(line=tok.line, col=tok.col)
+        elif tok.type == TokenType.LAMBDA:
+            return self.parse_bare_lambda()
+        else:
+            return self.parse_atom()
+
+    def parse_atom(self) -> ASTNode:
+        """Parse an atomic expression"""
+        tok = self.advance()
+
+        if tok.type == TokenType.INT:
+            return IntLit(value=int(tok.value), line=tok.line, col=tok.col)
+        elif tok.type == TokenType.FLOAT:
+            return FloatLit(value=float(tok.value), line=tok.line, col=tok.col)
+        elif tok.type == TokenType.STRING:
+            return StrLit(value=tok.value, line=tok.line, col=tok.col)
+        elif tok.type == TokenType.TRUE:
+            return BoolLit(value=True, line=tok.line, col=tok.col)
+        elif tok.type == TokenType.FALSE:
+            return BoolLit(value=False, line=tok.line, col=tok.col)
+        elif tok.type == TokenType.SYMBOL:
+            return Symbol(name=tok.value, line=tok.line, col=tok.col)
+        elif tok.type == TokenType.HASH_ID:
+            return HashId(hash=tok.value, line=tok.line, col=tok.col)
+        elif tok.type == TokenType.ADDR_REF:
+            return AddrRef(addr=tok.value, line=tok.line, col=tok.col)
+        elif tok.type == TokenType.UNDERSCORE:
+            return Symbol(name='_', line=tok.line, col=tok.col)
+        elif tok.type == TokenType.UNIT:
+            return UnitLit(line=tok.line, col=tok.col)
+        else:
+            raise ParseError(
+                f"Unexpected token: {tok.type.name} ({tok.value!r})",
+                tok.line, tok.col
+            )
+
+    def parse_list(self) -> ASTNode:
+        """Parse a parenthesized expression: (head args...)"""
+        lparen = self.expect(TokenType.LPAREN)
+        line, col = lparen.line, lparen.col
+
+        if self.peek_type() == TokenType.RPAREN:
+            # () is unit
+            self.advance()
+            return UnitLit(line=line, col=col)
+
+        head = self.peek()
+
+        # Special forms
+        if head.type == TokenType.LAMBDA:
+            return self.parse_lambda(line, col)
+        elif head.type == TokenType.COND:
+            return self.parse_cond(line, col)
+        elif head.type == TokenType.MATCH:
+            return self.parse_match(line, col)
+        elif head.type == TokenType.SEQ:
+            return self.parse_seq(line, col)
+        elif head.type == TokenType.PARALLEL:
+            return self.parse_parallel(line, col)
+        elif head.type == TokenType.MODULE:
+            return self.parse_module(line, col)
+        elif head.type == TokenType.DEFINE:
+            return self.parse_define(line, col)
+        elif head.type == TokenType.RECURSE:
+            return self.parse_recurse(line, col)
+        elif head.type == TokenType.PROOF:
+            return self.parse_proof(line, col)
+        elif head.type == TokenType.MUTATE:
+            return self.parse_mutate(line, col)
+        elif head.type == TokenType.IMPORT:
+            return self.parse_import(line, col)
+        elif head.type in (TokenType.PLUS, TokenType.MINUS, TokenType.STAR,
+                           TokenType.SLASH, TokenType.PERCENT, TokenType.EQ,
+                           TokenType.NEQ, TokenType.LT, TokenType.GT,
+                           TokenType.LTE, TokenType.GTE, TokenType.AND,
+                           TokenType.OR):
+            return self.parse_binop(line, col)
+        elif head.type == TokenType.NOT:
+            return self.parse_unop(line, col)
+        else:
+            return self.parse_apply(line, col)
+
+    def parse_lambda(self, line: int, col: int) -> Lambda:
+        """(λ param1 param2 ... body) or (λ param1 param2 ... τ(...) body)"""
+        self.advance()  # consume λ
+
+        params = []
+        type_ann = None
+
+        # Collect parameters until we find the body
+        # Params are hash IDs or symbols, body is everything else
+        while self.peek_type() != TokenType.RPAREN:
+            if self.peek_type() in (TokenType.HASH_ID, TokenType.SYMBOL):
+                # Check if this is the last thing before ) — if so, it's the body
+                saved_pos = self.pos
+                candidate = self.parse_expr()
+
+                if self.peek_type() == TokenType.RPAREN:
+                    # This was the body
+                    self.expect(TokenType.RPAREN)
+                    return Lambda(params=params, body=candidate, type_ann=type_ann,
+                                 line=line, col=col)
+                else:
+                    # This was a parameter, rewind isn't needed since it was simple
+                    params.append(candidate)
+            elif self.peek_type() == TokenType.TYPE:
+                # τ type annotation
+                self.advance()
+                type_ann = self.parse_expr()
+            else:
+                # This must be the body
+                body = self.parse_expr()
+                # Check for bind after body
+                if self.peek_type() == TokenType.ARROW:
+                    body = self.parse_bind(body)
+                self.expect(TokenType.RPAREN)
+                return Lambda(params=params, body=body, type_ann=type_ann,
+                             line=line, col=col)
+
+        # If we get here, lambda with no body
+        self.expect(TokenType.RPAREN)
+        return Lambda(params=params, body=UnitLit(line=line, col=col),
+                     type_ann=type_ann, line=line, col=col)
+
+    def parse_bare_lambda(self) -> Lambda:
+        """λ without parens — must be inside a list already"""
+        tok = self.advance()  # consume λ
+        # Read params then body
+        params = []
+        while self.peek_type() in (TokenType.HASH_ID, TokenType.SYMBOL):
+            params.append(self.parse_atom())
+        body = self.parse_expr()
+        return Lambda(params=params, body=body, line=tok.line, col=tok.col)
+
+    def parse_cond(self, line: int, col: int) -> Cond:
+        """(? condition then else)"""
+        self.advance()  # consume ?
+        condition = self.parse_expr()
+        then_branch = self.parse_expr()
+        else_branch = self.parse_expr() if self.peek_type() != TokenType.RPAREN else UnitLit(line=line, col=col)
+        self.expect(TokenType.RPAREN)
+        return Cond(condition=condition, then_branch=then_branch,
+                   else_branch=else_branch, line=line, col=col)
+
+    def parse_match(self, line: int, col: int) -> Match:
+        """(~ expr (pattern result) (pattern result) ...)"""
+        self.advance()  # consume ~
+        expr = self.parse_expr()
+        cases = []
+        while self.peek_type() != TokenType.RPAREN:
+            pattern = self.parse_expr()
+            body = self.parse_expr()
+            cases.append((pattern, body))
+        self.expect(TokenType.RPAREN)
+        return Match(expr=expr, cases=cases, line=line, col=col)
+
+    def parse_seq(self, line: int, col: int) -> Seq:
+        """(>> expr1 expr2 ...)"""
+        self.advance()  # consume >>
+        exprs = []
+        while self.peek_type() != TokenType.RPAREN:
+            expr = self.parse_expr()
+            # Check for bind within seq
+            if self.peek_type() == TokenType.ARROW:
+                expr = self.parse_bind(expr)
+            exprs.append(expr)
+        self.expect(TokenType.RPAREN)
+        return Seq(exprs=exprs, line=line, col=col)
+
+    def parse_parallel(self, line: int, col: int) -> Parallel:
+        """(∥ expr1 expr2 ...)"""
+        self.advance()  # consume ∥
+        exprs = []
+        while self.peek_type() != TokenType.RPAREN:
+            exprs.append(self.parse_expr())
+        self.expect(TokenType.RPAREN)
+        return Parallel(exprs=exprs, line=line, col=col)
+
+    def parse_module(self, line: int, col: int) -> Module:
+        """(□ name? ...definitions)"""
+        self.advance()  # consume □
+        name = ""
+        if self.peek_type() == TokenType.SYMBOL:
+            name = self.advance().value
+
+        body = []
+        while self.peek_type() != TokenType.RPAREN:
+            expr = self.parse_expr()
+            if self.peek_type() == TokenType.ARROW:
+                expr = self.parse_bind(expr)
+            body.append(expr)
+        self.expect(TokenType.RPAREN)
+        return Module(name=name, body=body, line=line, col=col)
+
+    def parse_define(self, line: int, col: int) -> Define:
+        """:= name value"""
+        self.advance()  # consume :=
+        name = self.parse_expr()
+        value = self.parse_expr()
+        self.expect(TokenType.RPAREN)
+        return Define(name=name, value=value, line=line, col=col)
+
+    def parse_recurse(self, line: int, col: int) -> Recurse:
+        """(↺ name body)"""
+        self.advance()  # consume ↺
+        name = self.parse_expr()
+        body = self.parse_expr()
+        self.expect(TokenType.RPAREN)
+        return Recurse(name=name, body=body, line=line, col=col)
+
+    def parse_proof(self, line: int, col: int) -> Proof:
+        """(⊢ assertion)"""
+        self.advance()  # consume ⊢
+        assertion = self.parse_expr()
+        self.expect(TokenType.RPAREN)
+        return Proof(assertion=assertion, line=line, col=col)
+
+    def parse_mutate(self, line: int, col: int) -> Mutate:
+        """(μ name value)"""
+        self.advance()  # consume μ
+        name = self.parse_expr()
+        value = self.parse_expr()
+        self.expect(TokenType.RPAREN)
+        return Mutate(name=name, value=value, line=line, col=col)
+
+    def parse_import(self, line: int, col: int) -> Import:
+        """(⇐ @addr)"""
+        self.advance()  # consume ⇐
+        addr = self.parse_expr()
+        self.expect(TokenType.RPAREN)
+        return Import(addr=addr, line=line, col=col)
+
+    def parse_binop(self, line: int, col: int) -> BinOp:
+        """(op left right)"""
+        op = self.advance()
+        left = self.parse_expr()
+        right = self.parse_expr()
+        self.expect(TokenType.RPAREN)
+        return BinOp(op=op.value, left=left, right=right, line=line, col=col)
+
+    def parse_unop(self, line: int, col: int) -> UnOp:
+        """(! operand)"""
+        op = self.advance()
+        operand = self.parse_expr()
+        self.expect(TokenType.RPAREN)
+        return UnOp(op=op.value, operand=operand, line=line, col=col)
+
+    def parse_apply(self, line: int, col: int) -> Apply:
+        """(func arg1 arg2 ...)"""
+        func = self.parse_expr()
+        args = []
+        while self.peek_type() != TokenType.RPAREN:
+            args.append(self.parse_expr())
+        self.expect(TokenType.RPAREN)
+        return Apply(func=func, args=args, line=line, col=col)
+
+    def parse_bind(self, expr: ASTNode) -> Bind:
+        """expr → target"""
+        arrow = self.expect(TokenType.ARROW)
+        target = self.parse_expr()
+        return Bind(expr=expr, target=target, line=arrow.line, col=arrow.col)
+
+    def parse_tuple(self) -> Tuple:
+        """⟨expr1 expr2 ...⟩"""
+        tok = self.expect(TokenType.LANGLE)
+        elements = []
+        while self.peek_type() != TokenType.RANGLE:
+            elements.append(self.parse_expr())
+        self.expect(TokenType.RANGLE)
+        return Tuple(elements=elements, line=tok.line, col=tok.col)
+
+    def parse_vector(self) -> Vector:
+        """⟦expr1 expr2 ...⟧"""
+        tok = self.expect(TokenType.LBRACKET)
+        elements = []
+        while self.peek_type() != TokenType.RBRACKET:
+            elements.append(self.parse_expr())
+        self.expect(TokenType.RBRACKET)
+        return Vector(elements=elements, line=tok.line, col=tok.col)
+
+
+def parse(tokens: List[Token]) -> Program:
+    """Convenience function to parse a token list"""
+    return Parser(tokens).parse()

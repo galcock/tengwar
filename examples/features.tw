@@ -1,0 +1,102 @@
+;; TENGWAR Feature Showcase
+;; Demonstrates core language constructs
+
+;; === 1. Bindings ===
+(+ 10 20) → #sum
+(println "Sum:" #sum)
+
+;; === 2. Lambda / Functions ===
+(λ #x #y (+ (* #x #x) (* #y #y))) → #hyp-sq
+(println "Hypotenuse squared of 3,4:" (#hyp-sq 3 4))
+
+;; === 3. Define (named binding) ===
+(:= double (λ #n (* #n 2)))
+(println "Double 21:" (double 21))
+
+;; === 4. Conditionals ===
+(:= classify (λ #n
+  (? (> #n 0) "positive"
+    (? (< #n 0) "negative" "zero"))))
+(println "Classify -5:" (classify -5))
+(println "Classify 0:" (classify 0))
+(println "Classify 7:" (classify 7))
+
+;; === 5. Recursion ===
+(↺ factorial (λ #n
+  (? (<= #n 1) 1 (* #n (factorial (- #n 1))))))
+(println "Factorial 10:" (factorial 10))
+
+(↺ fib (λ #n
+  (? (<= #n 1) #n
+    (+ (fib (- #n 1)) (fib (- #n 2))))))
+(println "Fibonacci 10:" (fib 10))
+
+;; === 6. Vectors ===
+⟦1 2 3 4 5⟧ → #nums
+(println "Numbers:" #nums)
+(println "Length:" (len #nums))
+(println "Mapped *3:" (map (λ #x (* #x 3)) #nums))
+(println "Filtered >2:" (filter (λ #x (> #x 2)) #nums))
+(println "Sum:" (reduce (λ #a #b (+ #a #b)) 0 #nums))
+
+;; === 7. Tuples ===
+⟨"Alice" 30 true⟩ → #person
+(println "Person:" #person)
+(println "Name:" (fst #person))
+(println "Age:" (snd #person))
+
+;; === 8. Pattern Matching ===
+(:= describe (λ #val
+  (~ #val
+    0 "zero"
+    1 "one"
+    _ (concat "other: " (to-str #val)))))
+(println "Match 0:" (describe 0))
+(println "Match 1:" (describe 1))
+(println "Match 5:" (describe 5))
+
+;; === 9. Sequences ===
+(>> 
+  (println "Step 1: compute")
+  (* 6 7) → #result
+  (println "Step 2: result is" #result)
+  #result)
+
+;; === 10. Proof Assertions ===
+(:= safe-div (λ #a #b
+  (>>
+    (⊢ (!= #b 0))
+    (/ #a #b))))
+(println "Safe div 10/3:" (safe-div 10 3))
+
+;; === 11. Higher-order Functions ===
+(:= apply-twice (λ #f #x (#f (#f #x))))
+(println "Double twice 3:" (apply-twice double 3))
+
+;; === 12. Parallel Execution ===
+(∥ (+ 1 2) (* 3 4) (- 10 5)) → #par-results
+(println "Parallel results:" #par-results)
+
+;; === 13. Mutable State ===
+(μ counter 0)
+(set! counter 1)
+(set! counter (+ (deref counter) 1))
+(println "Counter:" (deref counter))
+
+;; === 14. Composition ===
+(:= inc (λ #x (+ #x 1)))
+(:= triple (λ #x (* #x 3)))
+(:= inc-then-triple (compose triple inc))
+(println "Inc then triple 4:" (inc-then-triple 4))
+
+;; === 15. Range and complex vector ops ===
+(>>
+  (range 1 11) → #r
+  (map (λ #x (* #x #x)) #r) → #squares
+  (println "Squares 1-10:" #squares)
+  (filter (λ #x (= (% #x 2) 0)) #squares) → #even-sq
+  (println "Even squares:" #even-sq)
+  (reduce (λ #a #b (+ #a #b)) 0 #even-sq) → #total
+  (println "Sum of even squares:" #total))
+
+(println "\n✓ All features working.")
