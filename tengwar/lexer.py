@@ -267,6 +267,12 @@ class Lexer:
                 self.add_token(UNICODE_MAP[ch], ch, start_line, start_col)
                 continue
 
+            # ≈ approximate equality (treated as symbol)
+            if ch == '≈':
+                self.advance()
+                self.add_token(TokenType.SYMBOL, '≈', start_line, start_col)
+                continue
+
             # Comments: ;;
             if ch == ';' and self.peek_ahead() == ';':
                 self.advance()

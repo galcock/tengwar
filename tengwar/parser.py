@@ -194,7 +194,7 @@ class Parser:
             return self.parse_pipe(line, col)
         elif head.type == TokenType.SYMBOL and head.value == 'throw':
             return self.parse_throw(line, col)
-        elif head.type == TokenType.SYMBOL and head.value == 'catch':
+        elif head.type == TokenType.SYMBOL and head.value in ('catch', 'try'):
             return self.parse_catch(line, col)
         elif head.type == TokenType.SYMBOL and head.value == 'cond':
             return self.parse_cond_multi(line, col)
@@ -216,11 +216,27 @@ class Parser:
             return self.parse_apply(line, col)
 
     def parse_lambda(self, line: int, col: int) -> Lambda:
-        """(λ param1 param2 ... body) or (λ param1 param2 ... τ(...) body)"""
+        """(λ param1 param2 ... body) or (λ () body) for zero-arg"""
         self.advance()  # consume λ
 
         params = []
         type_ann = None
+
+        # Support (λ () body) — zero-arg functions
+        if self.peek_type() == TokenType.LPAREN:
+            saved = self.pos
+            self.advance()  # consume (
+            if self.peek_type() == TokenType.RPAREN:
+                self.advance()  # consume ) — zero params confirmed
+                # Now parse body
+                body = self.parse_expr()
+                if self.peek_type() == TokenType.ARROW:
+                    body = self.parse_bind(body)
+                self.expect(TokenType.RPAREN)
+                return Lambda(params=[], body=body, type_ann=type_ann,
+                             line=line, col=col)
+            else:
+                self.pos = saved  # not (), rewind
 
         # Collect parameters until we find the body
         # Params are hash IDs or symbols, body is everything else
@@ -488,10 +504,12 @@ class Parser:
         return Throw(expr=expr, line=line, col=col)
 
     def parse_catch(self, line: int, col: int) -> Catch:
-        """(catch expr handler)"""
-        self.advance()  # consume 'catch'
+        """(catch expr handler) or (try expr) for no-handler form"""
+        self.advance()  # consume 'catch' / 'try'
         expr = self.parse_expr()
-        handler = self.parse_expr()
+        handler = None
+        if self.peek_type() != TokenType.RPAREN:
+            handler = self.parse_expr()
         self.expect(TokenType.RPAREN)
         return Catch(expr=expr, handler=handler, line=line, col=col)
 

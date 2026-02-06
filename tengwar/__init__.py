@@ -5,7 +5,7 @@ Built from first principles for machine intelligence.
 Zero ambiguity. Maximum semantic density. Binary AST protocol.
 """
 
-__version__ = "0.3.4"
+__version__ = "0.3.5"
 __author__ = "TENGWAR Project"
 
 from .lexer import tokenize

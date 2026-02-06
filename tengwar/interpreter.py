@@ -308,7 +308,7 @@ class Interpreter:
 
         # Error handling
         env.set('err', TengwarBuiltin('err', self._builtin_err))
-        env.set('try', TengwarBuiltin('try', self._builtin_try))
+        # try/catch is a special form handled by the parser, not a builtin
 
         # Operators as first-class functions
         env.set('+', TengwarBuiltin('+', lambda args: self._eval_binop('+', args[0], args[1])))
@@ -322,6 +322,8 @@ class Interpreter:
         env.set('>', TengwarBuiltin('>', lambda args: self._eval_binop('>', args[0], args[1])))
         env.set('<=', TengwarBuiltin('<=', lambda args: self._eval_binop('<=', args[0], args[1])))
         env.set('>=', TengwarBuiltin('>=', lambda args: self._eval_binop('>=', args[0], args[1])))
+        env.set('≈', TengwarBuiltin('≈', lambda args: TengwarBool(abs(self._num_val(args[0]) - self._num_val(args[1])) < (self._num_val(args[2]) if len(args) > 2 else 1e-9))))
+        env.set('approx-eq', TengwarBuiltin('approx-eq', lambda args: TengwarBool(abs(self._num_val(args[0]) - self._num_val(args[1])) < (self._num_val(args[2]) if len(args) > 2 else 1e-9))))
         env.set('&', TengwarBuiltin('&', lambda args: self._eval_binop('&', args[0], args[1])))
         env.set('|', TengwarBuiltin('|', lambda args: self._eval_binop('|', args[0], args[1])))
         env.set('!', TengwarBuiltin('!', lambda args: self._eval_unop('!', args[0])))
@@ -419,7 +421,7 @@ class Interpreter:
         env.set('sqr', TengwarBuiltin('sqr', lambda args: TengwarInt(self._num_val(args[0]) ** 2) if isinstance(args[0], TengwarInt) else TengwarFloat(self._num_val(args[0]) ** 2)))
         env.set('cube', TengwarBuiltin('cube', lambda args: TengwarInt(self._num_val(args[0]) ** 3) if isinstance(args[0], TengwarInt) else TengwarFloat(self._num_val(args[0]) ** 3)))
         env.set('pow', TengwarBuiltin('pow', lambda args: TengwarInt(int(self._num_val(args[0]) ** self._num_val(args[1]))) if isinstance(args[0], TengwarInt) and isinstance(args[1], TengwarInt) else TengwarFloat(self._num_val(args[0]) ** self._num_val(args[1]))))
-        env.set('sqrt', TengwarBuiltin('sqrt', lambda args: TengwarFloat(self._num_val(args[0]) ** 0.5)))
+        env.set('sqrt', TengwarBuiltin('sqrt', self._builtin_sqrt))
         env.set('double', TengwarBuiltin('double', lambda args: TengwarInt(self._num_val(args[0]) * 2) if isinstance(args[0], TengwarInt) else TengwarFloat(self._num_val(args[0]) * 2)))
         env.set('half', TengwarBuiltin('half', lambda args: TengwarFloat(self._num_val(args[0]) / 2)))
         env.set('neg', TengwarBuiltin('neg', lambda args: TengwarInt(-self._num_val(args[0])) if isinstance(args[0], TengwarInt) else TengwarFloat(-self._num_val(args[0]))))
@@ -534,7 +536,10 @@ class Interpreter:
 
     def _builtin_sqrt(self, args):
         import math
-        return TengwarFloat(math.sqrt(args[0].value))
+        v = self._num_val(args[0])
+        if v < 0:
+            raise RuntimeError_("sqrt of negative number")
+        return TengwarFloat(math.sqrt(v))
 
     def _builtin_mod(self, args):
         if args[1].value == 0:
@@ -667,9 +672,13 @@ class Interpreter:
         return TengwarVector(result)
 
     def _builtin_reduce(self, args):
-        fn, init, vec = args[0], args[1], args[2]
+        fn, init, seq = args[0], args[1], args[2]
+        if isinstance(seq, TengwarLazy):
+            raise RuntimeError_("reduce on infinite lazy sequence would never terminate; use take first")
+        if not isinstance(seq, TengwarVector):
+            raise RuntimeError_("reduce requires a vector")
         acc = init
-        for e in vec.elements:
+        for e in seq.elements:
             acc = self._call_function(fn, [acc, e])
         return acc
 
@@ -725,12 +734,19 @@ class Interpreter:
 
     def _builtin_sort(self, args):
         vec = args[0]
+        if not isinstance(vec, TengwarVector):
+            raise RuntimeError_("sort requires a vector")
         key_fn = args[1] if len(args) > 1 else None
-        if key_fn:
-            return TengwarVector(sorted(vec.elements, key=lambda e: self._call_function(key_fn, [e]).value))
-        return TengwarVector(sorted(vec.elements, key=lambda e: e.value))
+        try:
+            if key_fn:
+                return TengwarVector(sorted(vec.elements, key=lambda e: self._call_function(key_fn, [e]).value))
+            return TengwarVector(sorted(vec.elements, key=lambda e: e.value))
+        except TypeError:
+            raise RuntimeError_("sort: cannot compare elements of mixed types")
 
     def _builtin_flatten(self, args):
+        if not isinstance(args[0], TengwarVector):
+            raise RuntimeError_("flatten requires a vector")
         def _deep_flatten(elements):
             result = []
             for e in elements:
@@ -759,6 +775,12 @@ class Interpreter:
             for val in vec:
                 return val
             raise RuntimeError_("head of empty lazy sequence")
+        if isinstance(vec, TengwarStr):
+            if not vec.value:
+                raise RuntimeError_("head of empty string")
+            return TengwarStr(vec.value[0])
+        if not hasattr(vec, 'elements'):
+            raise RuntimeError_(f"head requires a vector, string, or lazy sequence, got {type(vec).__name__}")
         if not vec.elements:
             raise RuntimeError_("head of empty vector")
         return vec.elements[0]
@@ -772,6 +794,12 @@ class Interpreter:
                 next(gen, None)  # skip first
                 yield from gen
             return TengwarLazy(make_gen)
+        if isinstance(vec, TengwarStr):
+            if not vec.value:
+                raise RuntimeError_("tail of empty string")
+            return TengwarStr(vec.value[1:])
+        if not hasattr(vec, 'elements'):
+            raise RuntimeError_(f"tail requires a vector, string, or lazy sequence")
         if not vec.elements:
             raise RuntimeError_("tail of empty vector")
         return TengwarVector(vec.elements[1:])
@@ -783,15 +811,23 @@ class Interpreter:
         return TengwarBool(False)
 
     def _builtin_nth(self, args):
-        col, idx = args[0], args[1].value
+        col, idx = args[0], int(self._num_val(args[1]))
         if isinstance(col, TengwarLazy):
+            if idx < 0:
+                raise RuntimeError_("nth: negative index not supported on lazy sequences")
             for i, val in enumerate(col):
                 if i == idx:
                     return val
             raise RuntimeError_(f"nth: index {idx} out of range")
-        if isinstance(col, TengwarTuple): return col.elements[idx]
-        if isinstance(col, TengwarVector): return col.elements[idx]
-        raise RuntimeError_(f"Cannot nth into {type(col).__name__}")
+        if isinstance(col, TengwarStr):
+            if idx < 0 or idx >= len(col.value):
+                raise RuntimeError_(f"nth: index {idx} out of range (string length {len(col.value)})")
+            return TengwarStr(col.value[idx])
+        if isinstance(col, (TengwarTuple, TengwarVector)):
+            if idx < 0 or idx >= len(col.elements):
+                raise RuntimeError_(f"nth: index {idx} out of range (length {len(col.elements)})")
+            return col.elements[idx]
+        raise RuntimeError_(f"nth requires a vector, tuple, or string")
 
     def _builtin_deref(self, args):
         cell = args[0]
@@ -910,10 +946,23 @@ class Interpreter:
         return TengwarVector(result)
 
     def _builtin_zip(self, args):
-        """(zip v1 v2) = vector of tuples"""
+        """(zip v1 v2) = vector of tuples, supports lazy"""
         v1, v2 = args[0], args[1]
+        # Both lazy → lazy zip
+        if isinstance(v1, TengwarLazy) or isinstance(v2, TengwarLazy):
+            def _iter(x):
+                if isinstance(x, TengwarLazy):
+                    return iter(x)
+                elif isinstance(x, TengwarVector):
+                    return iter(x.elements)
+                raise RuntimeError_("zip requires vectors or lazy sequences")
+            p1, p2 = v1, v2
+            def make_gen():
+                for a, b in zip(_iter(p1), _iter(p2)):
+                    yield TengwarTuple([a, b])
+            return TengwarLazy(make_gen)
         if not isinstance(v1, TengwarVector) or not isinstance(v2, TengwarVector):
-            raise RuntimeError_("zip requires two vectors")
+            raise RuntimeError_("zip requires two vectors or lazy sequences")
         return TengwarVector([
             TengwarTuple([a, b])
             for a, b in zip(v1.elements, v2.elements)
@@ -989,8 +1038,10 @@ class Interpreter:
                 if isinstance(pair, (TengwarTuple, TengwarVector)):
                     d[pair.elements[0]] = pair.elements[1]
             return TengwarDict(d)
+        if len(args) % 2 != 0:
+            raise RuntimeError_("dict requires an even number of arguments (key-value pairs)")
         d = {}
-        for i in range(0, len(args) - 1, 2):
+        for i in range(0, len(args), 2):
             d[args[i]] = args[i + 1]
         return TengwarDict(d)
 
@@ -1035,9 +1086,24 @@ class Interpreter:
     # === EXTENDED FUNCTIONAL ===
 
     def _builtin_flat_map(self, args):
-        fn, vec = args[0], args[1]
+        fn, seq = args[0], args[1]
+        if isinstance(seq, TengwarLazy):
+            interp = self
+            parent = seq._make_gen
+            def make_gen():
+                for val in parent():
+                    mapped = interp._call_function(fn, [val])
+                    if isinstance(mapped, TengwarVector):
+                        yield from mapped.elements
+                    elif isinstance(mapped, TengwarLazy):
+                        yield from mapped
+                    else:
+                        yield mapped
+            return TengwarLazy(make_gen)
+        if not isinstance(seq, TengwarVector):
+            raise RuntimeError_("flat-map requires a vector or lazy sequence")
         result = []
-        for e in vec.elements:
+        for e in seq.elements:
             mapped = self._call_function(fn, [e])
             if isinstance(mapped, TengwarVector):
                 result.extend(mapped.elements)
@@ -1061,6 +1127,8 @@ class Interpreter:
 
     def _builtin_take(self, args):
         n, seq = int(self._num_val(args[0])), args[1]
+        if n < 0:
+            return TengwarVector([])
         if isinstance(seq, TengwarLazy):
             result = []
             for val in seq:
@@ -1068,6 +1136,8 @@ class Interpreter:
                 if len(result) >= n:
                     break
             return TengwarVector(result)
+        if not isinstance(seq, TengwarVector):
+            raise RuntimeError_("take requires a vector or lazy sequence")
         return TengwarVector(seq.elements[:n])
 
     def _builtin_drop(self, args):
@@ -1151,6 +1221,8 @@ class Interpreter:
         return TengwarVector(result)
 
     def _builtin_frequencies(self, args):
+        if not isinstance(args[0], TengwarVector):
+            raise RuntimeError_("frequencies requires a vector")
         counts = {}
         for e in args[0].elements:
             r = repr(e)
@@ -1160,9 +1232,11 @@ class Interpreter:
         return TengwarDict({e: TengwarInt(c) for _, (e, c) in counts.items()})
 
     def _builtin_partition(self, args):
-        fn, vec = args[0], args[1]
+        fn, seq = args[0], args[1]
+        if not isinstance(seq, TengwarVector):
+            raise RuntimeError_("partition requires a vector")
         yes, no = [], []
-        for e in vec.elements:
+        for e in seq.elements:
             if self._is_truthy(self._call_function(fn, [e])):
                 yes.append(e)
             else:
@@ -1181,6 +1255,8 @@ class Interpreter:
                     acc = interp._call_function(fn, [acc, val])
                     yield acc
             return TengwarLazy(make_gen)
+        if not isinstance(seq, TengwarVector):
+            raise RuntimeError_("scan requires a vector or lazy sequence")
         acc = init
         result = [acc]
         for e in seq.elements:
@@ -1190,6 +1266,10 @@ class Interpreter:
 
     def _builtin_chunks(self, args):
         n, vec = int(self._num_val(args[0])), args[1]
+        if n <= 0:
+            raise RuntimeError_("chunks: size must be positive")
+        if not isinstance(vec, TengwarVector):
+            raise RuntimeError_("chunks requires a vector")
         els = vec.elements
         return TengwarVector([TengwarVector(els[i:i+n]) for i in range(0, len(els), n)])
 
@@ -1868,13 +1948,20 @@ class Interpreter:
             val = self.eval(node.expr, env)
             raise RuntimeError_(self._display(val))
 
-        # Catch — (catch expr handler)
+        # Catch — (catch expr handler) / (try expr handler) / (try expr)
         if isinstance(node, Catch):
             try:
                 return self.eval(node.expr, env)
             except (RuntimeError_, ProofError) as e:
-                handler = self.eval(node.handler, env)
-                return self._call_function(handler, [TengwarStr(str(e))])
+                if node.handler is not None:
+                    handler = self.eval(node.handler, env)
+                    return self._call_function(handler, [TengwarStr(str(e))])
+                return TengwarUnit()
+            except Exception as e:
+                if node.handler is not None:
+                    handler = self.eval(node.handler, env)
+                    return self._call_function(handler, [TengwarStr(f"{type(e).__name__}: {e}")])
+                return TengwarUnit()
 
         # Python import
         if isinstance(node, PyImportNode):

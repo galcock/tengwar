@@ -76,7 +76,7 @@ def run_tests():
     # ============================================================
     print("\nError Handling:")
     test("errors", "catch success", '(catch (+ 1 2) (λ e e))', '3')
-    test("errors", "try success", '(fst (try {+ 1 1} {_}))', 'true')
+    test("errors", "try success", '(try (+ 1 1) (fn e e))', '2')
     err_count = passed - dict_count - let_count - pipe_count
     print(f"  ✓ {err_count} error tests passed")
 
