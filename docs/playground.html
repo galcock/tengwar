@@ -1,0 +1,548 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>TENGWAR Playground</title>
+    <link rel="icon" href="favicon.ico" sizes="32x32">
+    <link rel="icon" href="favicon.svg" type="image/svg+xml">
+    <link rel="apple-touch-icon" href="favicon-180.png">
+    <link href="https://fonts.googleapis.com/css2?family=Cinzel:wght@400;600;700&family=JetBrains+Mono:ital,wght@0,300;0,400;0,500;0,600;1,400&family=EB+Garamond:wght@400;500;600&display=swap" rel="stylesheet">
+    <style>
+        :root{--gold:#C9A84C;--gold-b:#E8D48B;--gold-d:#7A6830;--bg:#08080D;--bg-s:#0E0E16;--bg-e:#16161F;--bg-c:#0B0B12;--tx:#E8E4DC;--tx2:#9A9488;--txd:#5C584E;--bdr:rgba(201,168,76,.10);--green:#4CC96A;--red:#C94C4C;--blue:#7AAFFF}
+        *{margin:0;padding:0;box-sizing:border-box}
+        body{background:var(--bg);color:var(--tx);font-family:'JetBrains Mono',monospace;overflow:hidden;height:100vh;display:flex;flex-direction:column}
+
+        /* HEADER */
+        header{display:flex;align-items:center;justify-content:space-between;padding:.6rem 1.5rem;background:var(--bg-s);border-bottom:1px solid var(--bdr);flex-shrink:0;z-index:10}
+        .logo{font-family:'Cinzel',serif;font-size:1rem;font-weight:700;color:var(--gold);letter-spacing:.15em}
+        .logo a{color:var(--gold);text-decoration:none}
+        .logo span{color:var(--tx2);font-family:'JetBrains Mono',monospace;font-size:.7rem;font-weight:400;letter-spacing:.05em;margin-left:.8rem}
+        .hdr-r{display:flex;gap:.8rem;align-items:center}
+        .status{font-size:.65rem;padding:.25rem .6rem;border-radius:3px;letter-spacing:.05em}
+        .status.loading{background:rgba(201,168,76,.1);color:var(--gold);animation:pulse 1.5s ease infinite}
+        .status.ready{background:rgba(76,201,106,.1);color:var(--green)}
+        .status.error{background:rgba(201,76,76,.1);color:var(--red)}
+        @keyframes pulse{0%,100%{opacity:1}50%{opacity:.5}}
+        .btn-sm{font-family:'JetBrains Mono',monospace;font-size:.65rem;padding:.3rem .7rem;border-radius:3px;border:1px solid var(--bdr);background:transparent;color:var(--tx2);cursor:pointer;transition:all .15s;letter-spacing:.03em}
+        .btn-sm:hover{border-color:var(--gold-d);color:var(--gold);background:rgba(201,168,76,.05)}
+        .btn-run{background:var(--gold);color:var(--bg);border-color:var(--gold);font-weight:600}
+        .btn-run:hover{background:var(--gold-b)}
+
+        /* MAIN LAYOUT */
+        .main{display:flex;flex:1;overflow:hidden}
+        .panel{display:flex;flex-direction:column;overflow:hidden}
+        .panel-editor{flex:1;min-width:0;border-right:1px solid var(--bdr)}
+        .panel-output{flex:1;min-width:0}
+        .panel-hdr{display:flex;align-items:center;justify-content:space-between;padding:.4rem 1rem;background:var(--bg-e);border-bottom:1px solid var(--bdr);flex-shrink:0}
+        .panel-hdr h3{font-family:'Cinzel',serif;font-size:.7rem;font-weight:600;color:var(--tx2);letter-spacing:.1em;text-transform:uppercase}
+        .panel-hdr .meta{font-size:.6rem;color:var(--txd)}
+
+        /* EDITOR */
+        .editor-wrap{flex:1;position:relative;overflow:hidden}
+        #editor{width:100%;height:100%;background:var(--bg);color:var(--tx);font-family:'JetBrains Mono',monospace;font-size:.82rem;line-height:1.7;padding:1rem 1.2rem;border:none;outline:none;resize:none;tab-size:2;-moz-tab-size:2}
+        #editor::placeholder{color:var(--txd)}
+
+        /* OUTPUT */
+        .output-wrap{flex:1;overflow-y:auto;padding:1rem 1.2rem;background:var(--bg)}
+        .out-line{margin-bottom:.15rem;font-size:.82rem;line-height:1.7;white-space:pre-wrap;word-break:break-all}
+        .out-line.result{color:var(--green)}
+        .out-line.error{color:var(--red)}
+        .out-line.info{color:var(--blue)}
+        .out-line.dim{color:var(--txd)}
+        .out-line .prompt{color:var(--gold);user-select:none}
+        .out-line .expr{color:var(--tx2)}
+
+        /* EXAMPLES SIDEBAR */
+        .sidebar{width:240px;flex-shrink:0;border-right:1px solid var(--bdr);display:flex;flex-direction:column;overflow:hidden;background:var(--bg-s)}
+        .sb-hdr{padding:.6rem 1rem;border-bottom:1px solid var(--bdr)}
+        .sb-hdr h3{font-family:'Cinzel',serif;font-size:.65rem;font-weight:600;color:var(--gold);letter-spacing:.12em;text-transform:uppercase}
+        .sb-list{flex:1;overflow-y:auto;padding:.4rem 0}
+        .sb-item{padding:.45rem 1rem;font-size:.7rem;color:var(--tx2);cursor:pointer;transition:all .15s;border-left:2px solid transparent}
+        .sb-item:hover{background:rgba(201,168,76,.03);color:var(--tx);border-left-color:var(--gold-d)}
+        .sb-item.active{background:rgba(201,168,76,.06);color:var(--gold);border-left-color:var(--gold)}
+        .sb-cat{padding:.5rem 1rem .2rem;font-size:.55rem;color:var(--txd);letter-spacing:.15em;text-transform:uppercase;font-weight:600}
+
+        /* MOBILE */
+        @media(max-width:768px){
+            .main{flex-direction:column}
+            .panel-editor{border-right:none;border-bottom:1px solid var(--bdr);flex:1}
+            .panel-output{flex:1}
+            .sidebar{display:none}
+            header{padding:.5rem 1rem}
+        }
+
+        /* SCROLLBAR */
+        ::-webkit-scrollbar{width:6px;height:6px}
+        ::-webkit-scrollbar-track{background:transparent}
+        ::-webkit-scrollbar-thumb{background:var(--txd);border-radius:3px}
+        ::-webkit-scrollbar-thumb:hover{background:var(--tx2)}
+
+        /* UNICODE TOOLBAR */
+        .ubar{display:flex;gap:.3rem;padding:.3rem .8rem;background:var(--bg-c);border-bottom:1px solid var(--bdr);flex-wrap:wrap;flex-shrink:0}
+        .ubtn{font-size:.8rem;width:28px;height:26px;display:flex;align-items:center;justify-content:center;background:var(--bg-e);border:1px solid var(--bdr);border-radius:3px;color:var(--gold);cursor:pointer;transition:all .15s;font-family:'JetBrains Mono',monospace}
+        .ubtn:hover{background:rgba(201,168,76,.1);border-color:var(--gold-d)}
+        .ubtn[title]:hover::after{content:attr(title);position:absolute;bottom:100%;left:50%;transform:translateX(-50%);background:var(--bg-e);color:var(--tx2);padding:.2rem .5rem;border-radius:3px;font-size:.55rem;white-space:nowrap;border:1px solid var(--bdr);pointer-events:none}
+    </style>
+</head>
+<body>
+
+<header>
+    <div class="logo"><a href="index.html">TENGWAR</a><span>Playground</span></div>
+    <div class="hdr-r">
+        <div class="status loading" id="status">Loading Pyodide…</div>
+        <button class="btn-sm" onclick="clearOutput()">Clear</button>
+        <button class="btn-sm" onclick="loadExample('all')">Run All Examples</button>
+        <button class="btn-sm btn-run" onclick="runCode()" id="runBtn" disabled>▶ Run <span style="opacity:.6;font-weight:400">(Ctrl+Enter)</span></button>
+    </div>
+</header>
+
+<div class="main">
+    <div class="sidebar">
+        <div class="sb-hdr"><h3>Examples</h3></div>
+        <div class="sb-list" id="exList">
+            <div class="sb-cat">Basics</div>
+            <div class="sb-item" onclick="loadExample('hello')">Hello World</div>
+            <div class="sb-item" onclick="loadExample('math')">Math & Squares</div>
+            <div class="sb-item" onclick="loadExample('fizzbuzz')">FizzBuzz</div>
+
+            <div class="sb-cat">Data Pipelines</div>
+            <div class="sb-item" onclick="loadExample('pipeline')">Pipeline (>> →)</div>
+            <div class="sb-item" onclick="loadExample('partition')">Partition & Group</div>
+            <div class="sb-item" onclick="loadExample('frequencies')">Frequencies</div>
+
+            <div class="sb-cat">Functional</div>
+            <div class="sb-item" onclick="loadExample('quicksort')">Quicksort</div>
+            <div class="sb-item" onclick="loadExample('fib')">Memoized Fibonacci</div>
+            <div class="sb-item" onclick="loadExample('compose')">Compose & Juxt</div>
+
+            <div class="sb-cat">Lazy Sequences</div>
+            <div class="sb-item" onclick="loadExample('lazy')">Infinite Sequences</div>
+            <div class="sb-item" onclick="loadExample('sieve')">Sieve of Primes</div>
+
+            <div class="sb-cat">Advanced</div>
+            <div class="sb-item" onclick="loadExample('parallel')">Parallel (∥)</div>
+            <div class="sb-item" onclick="loadExample('proof')">Proof Assertions</div>
+            <div class="sb-item" onclick="loadExample('interop')">Python Interop</div>
+        </div>
+    </div>
+
+    <div class="panel panel-editor">
+        <div class="panel-hdr">
+            <h3>Editor</h3>
+            <div class="meta" id="charCount">0 chars</div>
+        </div>
+        <div class="ubar">
+            <button class="ubtn" onclick="insertSym('λ')" title="lambda">λ</button>
+            <button class="ubtn" onclick="insertSym('→')" title="bind">→</button>
+            <button class="ubtn" onclick="insertSym('≡')" title="define">≡</button>
+            <button class="ubtn" onclick="insertSym('↺')" title="recurse">↺</button>
+            <button class="ubtn" onclick="insertSym('⟦')" title="list [">⟦</button>
+            <button class="ubtn" onclick="insertSym('⟧')" title="list ]">⟧</button>
+            <button class="ubtn" onclick="insertSym('⟨')" title="tuple (">⟨</button>
+            <button class="ubtn" onclick="insertSym('⟩')" title="tuple )">⟩</button>
+            <button class="ubtn" onclick="insertSym('∥')" title="parallel">∥</button>
+            <button class="ubtn" onclick="insertSym('⊢')" title="proof">⊢</button>
+            <button class="ubtn" onclick="insertSym('∅')" title="nil">∅</button>
+        </div>
+        <div class="editor-wrap">
+            <textarea id="editor" spellcheck="false" placeholder=";; Write Tengwar code here&#10;;; Press Ctrl+Enter or click ▶ Run&#10;&#10;(+ 40 2)"></textarea>
+        </div>
+    </div>
+
+    <div class="panel panel-output">
+        <div class="panel-hdr">
+            <h3>Output</h3>
+            <div class="meta" id="timing"></div>
+        </div>
+        <div class="output-wrap" id="output">
+            <div class="out-line dim">;; Output will appear here</div>
+        </div>
+    </div>
+</div>
+
+<script>
+const EXAMPLES = {
+hello: `;; Hello, Tengwar!
+(+ "Hello, " "World!")
+
+;; Basic arithmetic
+(+ 2 3)
+(* 6 7)
+(/ 100 4)`,
+
+math: `;; Sum of squares from 1 to 10
+(sum (map sqr (range 1 11)))
+
+;; Even numbers from 1–20
+(filter even? (range 1 21))
+
+;; Product of first 5 factorials
+(map (fn n (product (range 1 (+ n 1)))) [1 2 3 4 5])`,
+
+fizzbuzz: `;; FizzBuzz in one expression
+(map (fn n
+  (cond
+    (divides? n 15) "FizzBuzz"
+    (divides? n 3)  "Fizz"
+    (divides? n 5)  "Buzz"
+    _               n))
+  (range 1 31))`,
+
+pipeline: `;; Pipeline: flat, readable, linear
+(>>
+  (range 1 11) → nums
+  (filter odd? nums) → odds
+  (map cube odds) → cubed
+  (take 3 cubed) → top3
+  (reduce + 0 top3) → total
+  (dict "odds" odds "cubed" cubed "top3" top3 "total" total))`,
+
+partition: `;; Partition: split by predicate
+(partition even? [1 2 3 4 5 6 7 8 9 10])
+
+;; Group by: key function
+(group-by (fn x (mod x 3)) (range 1 13))`,
+
+frequencies: `;; Count occurrences
+(frequencies ["apple" "banana" "apple" "cherry" "banana" "apple"])
+
+;; Word frequency pipeline
+(>>
+  "the cat sat on the mat the cat"
+  → text
+  (split text " ") → words
+  (frequencies words))`,
+
+quicksort: `;; Recursive quicksort
+(↺ qsort (λ xs
+  (? (empty? xs) []
+    (>>
+      (head xs) → pivot
+      (tail xs) → rest
+      (filter {< _ pivot} rest) → lo
+      (filter {>= _ pivot} rest) → hi
+      (concat (concat (qsort lo) [pivot])
+              (qsort hi))))))
+
+;; Test it
+(qsort [3 6 8 10 1 2 1])
+(qsort [5 3 8 4 2 7 1 10])
+(qsort [])
+(qsort [42])`,
+
+fib: `;; Memoized Fibonacci — fib(80) in milliseconds
+(let fib (memo (fn n
+  (? (< n 2) n
+    (+ (fib (- n 1)) (fib (- n 2))))))
+  (map fib (range 0 21)))
+
+;; The 80th Fibonacci number
+(let fib (memo (fn n
+  (? (< n 2) n
+    (+ (fib (- n 1)) (fib (- n 2))))))
+  (fib 80))`,
+
+compose: `;; Compose: chain functions
+((compose sqr inc) 4)
+((compose str reverse) [1 2 3])
+
+;; Juxt: apply multiple fns to same value
+((juxt inc dec double sqr) 5)
+
+;; Partial application with {}
+(map {* _ 3} [1 2 3 4 5])
+(filter {> _ 10} [5 8 12 15 3 20])`,
+
+lazy: `;; Infinite sequences with iterate
+(take 10 (iterate inc 0))
+
+;; Squares of odd numbers (lazy composition)
+(take 8 (map sqr (filter odd? (iterate inc 1))))
+
+;; Powers of 2
+(take 12 (iterate double 1))
+
+;; Lazy scan: running totals of naturals
+(take 10 (scan + 0 (iterate inc 1)))
+
+;; First square > 1000
+(head (filter {> _ 1000} (map sqr (iterate inc 1))))`,
+
+sieve: `;; First 20 primes via trial division
+(>>
+  (iterate inc 2) → nats
+  (take-while {< _ 80} nats) → candidates
+  (filter (fn n
+    (let divs (range 2 (+ 1 (to-int (sqrt n))))
+      (not (any? (fn d (= (mod n d) 0)) divs))))
+    candidates))`,
+
+parallel: `;; Parallel evaluation
+(∥ (+ 1 2) (* 3 4) (- 100 58))
+
+;; Parallel with heavy computation
+(∥
+  (sum (range 1 1001))
+  (product (range 1 11))
+  (len (filter even? (range 1 10001))))`,
+
+proof: `;; Proof assertions — self-validating code
+(⊢ (= (+ 2 2) 4) "basic math")
+(⊢ (= (sum (range 1 11)) 55) "gauss sum")
+
+;; Proof in a pipeline
+(>>
+  (range 1 11) → nums
+  (sum nums) → total
+  (⊢ (= total 55) "sum 1..10 = 55")
+  total)`,
+
+interop: `;; Python interop
+(py-import "math")
+(py-call math "sqrt" 144)
+(py-call math "factorial" 20)
+
+;; Get pi
+(py-attr math "pi")`,
+
+all: null
+};
+
+let pyodide = null;
+let tengwarReady = false;
+
+async function initPyodide() {
+    const statusEl = document.getElementById('status');
+    try {
+        statusEl.textContent = 'Loading Pyodide…';
+        statusEl.className = 'status loading';
+
+        pyodide = await loadPyodide();
+        statusEl.textContent = 'Installing Tengwar…';
+
+        await pyodide.loadPackage('micropip');
+        await pyodide.runPythonAsync(`
+import micropip
+await micropip.install('tengwar')
+from tengwar import Interpreter
+_interp = Interpreter()
+def _run(code):
+    results = []
+    lines = []
+    current = ""
+    depth = 0
+    for ch in code:
+        if ch == ';' and depth == 0:
+            # skip to end of line
+            idx = code.index(ch)
+        current += ch
+        if ch == '(':
+            depth += 1
+        elif ch == ')':
+            depth -= 1
+        if ch == '\\n' and depth == 0:
+            line = current.strip()
+            if line and not line.startswith(';'):
+                lines.append(line)
+            current = ""
+    # handle last line
+    line = current.strip()
+    if line and not line.startswith(';'):
+        lines.append(line)
+    return lines
+
+def _eval_all(code):
+    import time
+    results = []
+    # Split into top-level expressions
+    exprs = []
+    current = ""
+    depth = 0
+    in_string = False
+    in_comment = False
+    for ch in code:
+        if in_comment:
+            current += ch
+            if ch == '\\n':
+                in_comment = False
+            continue
+        if ch == ';' and not in_string and depth == 0:
+            in_comment = True
+            current += ch
+            continue
+        if ch == '"' and (not current or current[-1] != '\\\\'):
+            in_string = not in_string
+        if not in_string:
+            if ch == '(':
+                depth += 1
+            elif ch == ')':
+                depth -= 1
+        current += ch
+        if ch == '\\n' and depth == 0 and not in_string:
+            stripped = current.strip()
+            if stripped and not stripped.startswith(';'):
+                exprs.append(stripped)
+            current = ""
+    stripped = current.strip()
+    if stripped and not stripped.startswith(';'):
+        exprs.append(stripped)
+
+    start = time.time()
+    for expr in exprs:
+        try:
+            result = _interp.run_source(expr)
+            results.append(("ok", expr, str(result)))
+        except Exception as e:
+            results.append(("err", expr, str(e)))
+    elapsed = time.time() - start
+    return results, elapsed
+`);
+        tengwarReady = true;
+        statusEl.textContent = 'Ready — v0.3.4';
+        statusEl.className = 'status ready';
+        document.getElementById('runBtn').disabled = false;
+
+        // Auto-run the default code
+        addOutput('info', ';; Tengwar v0.3.4 loaded — type code and press Ctrl+Enter');
+        addOutput('dim', `;; ${(await pyodide.runPythonAsync('len(_interp.global_env.bindings)')).toString()} builtins available`);
+
+    } catch(e) {
+        statusEl.textContent = 'Failed to load';
+        statusEl.className = 'status error';
+        addOutput('error', 'Failed to load Tengwar: ' + e.message);
+        console.error(e);
+    }
+}
+
+function addOutput(cls, text) {
+    const out = document.getElementById('output');
+    const div = document.createElement('div');
+    div.className = 'out-line ' + cls;
+    div.textContent = text;
+    out.appendChild(div);
+    out.scrollTop = out.scrollHeight;
+}
+
+function addOutputHTML(html) {
+    const out = document.getElementById('output');
+    const div = document.createElement('div');
+    div.className = 'out-line';
+    div.innerHTML = html;
+    out.appendChild(div);
+    out.scrollTop = out.scrollHeight;
+}
+
+function clearOutput() {
+    document.getElementById('output').innerHTML = '';
+    document.getElementById('timing').textContent = '';
+}
+
+async function runCode() {
+    if (!tengwarReady) return;
+    const code = document.getElementById('editor').value;
+    if (!code.trim()) return;
+
+    clearOutput();
+    const btn = document.getElementById('runBtn');
+    btn.disabled = true;
+    btn.textContent = '⟳ Running…';
+
+    try {
+        const result = await pyodide.runPythonAsync(`
+import json
+results, elapsed = _eval_all(${JSON.stringify(code)})
+json.dumps({"results": results, "elapsed": elapsed})
+`);
+        const data = JSON.parse(result);
+
+        for (const [status, expr, value] of data.results) {
+            // Show expression
+            addOutputHTML(`<span class="prompt">λ › </span><span class="expr">${escHtml(expr.length > 120 ? expr.substring(0,117) + '...' : expr)}</span>`);
+            // Show result
+            if (status === 'ok') {
+                addOutput('result', value);
+            } else {
+                addOutput('error', '✗ ' + value);
+            }
+        }
+
+        document.getElementById('timing').textContent = `${(data.elapsed * 1000).toFixed(1)}ms · ${data.results.length} expr${data.results.length !== 1 ? 's' : ''}`;
+
+    } catch(e) {
+        addOutput('error', 'Runtime error: ' + e.message);
+    }
+
+    btn.disabled = false;
+    btn.innerHTML = '▶ Run <span style="opacity:.6;font-weight:400">(Ctrl+Enter)</span>';
+}
+
+function escHtml(s) {
+    return s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+}
+
+function loadExample(name) {
+    if (name === 'all') {
+        // Run all examples concatenated
+        const allCode = Object.entries(EXAMPLES)
+            .filter(([k,v]) => k !== 'all' && v !== null)
+            .map(([k,v]) => `;; === ${k.toUpperCase()} ===\n${v}`)
+            .join('\n\n');
+        document.getElementById('editor').value = allCode;
+        updateCharCount();
+        runCode();
+        return;
+    }
+    const code = EXAMPLES[name];
+    if (!code) return;
+
+    document.getElementById('editor').value = code;
+    updateCharCount();
+
+    // Highlight active
+    document.querySelectorAll('.sb-item').forEach(el => el.classList.remove('active'));
+    event.target.classList.add('active');
+
+    // Auto-run
+    if (tengwarReady) runCode();
+}
+
+function insertSym(sym) {
+    const ed = document.getElementById('editor');
+    const start = ed.selectionStart;
+    const end = ed.selectionEnd;
+    ed.value = ed.value.substring(0, start) + sym + ed.value.substring(end);
+    ed.selectionStart = ed.selectionEnd = start + sym.length;
+    ed.focus();
+    updateCharCount();
+}
+
+function updateCharCount() {
+    document.getElementById('charCount').textContent = document.getElementById('editor').value.length + ' chars';
+}
+
+// Keyboard shortcuts
+document.addEventListener('keydown', (e) => {
+    if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+        e.preventDefault();
+        runCode();
+    }
+});
+
+document.getElementById('editor').addEventListener('input', updateCharCount);
+
+// Tab key inserts spaces
+document.getElementById('editor').addEventListener('keydown', (e) => {
+    if (e.key === 'Tab') {
+        e.preventDefault();
+        const ed = e.target;
+        const start = ed.selectionStart;
+        ed.value = ed.value.substring(0, start) + '  ' + ed.value.substring(ed.selectionEnd);
+        ed.selectionStart = ed.selectionEnd = start + 2;
+    }
+});
+</script>
+<script src="https://cdn.jsdelivr.net/pyodide/v0.27.5/full/pyodide.js"></script>
+<script>initPyodide();</script>
+</body>
+</html>

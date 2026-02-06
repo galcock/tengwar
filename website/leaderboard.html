@@ -1,0 +1,244 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>TENGWAR — AI Code Generation Leaderboard</title>
+    <link rel="icon" href="favicon.ico" sizes="32x32">
+    <link href="https://fonts.googleapis.com/css2?family=Cinzel:wght@400;600;700;900&family=JetBrains+Mono:ital,wght@0,300;0,400;0,500;0,600;1,400&family=EB+Garamond:ital,wght@0,400;0,500;0,600;1,400&display=swap" rel="stylesheet">
+    <style>
+        :root{--gold:#C9A84C;--gold-b:#E8D48B;--gold-d:#7A6830;--bg:#08080D;--bg-s:#0E0E16;--bg-e:#16161F;--bg-c:#0B0B12;--tx:#E8E4DC;--tx2:#9A9488;--txd:#5C584E;--bdr:rgba(201,168,76,.10);--green:#4CC96A;--red:#C94C4C;--blue:#7AAFFF}
+        *{margin:0;padding:0;box-sizing:border-box}html{scroll-behavior:smooth}
+        body{background:var(--bg);color:var(--tx);font-family:'EB Garamond',Georgia,serif;font-size:19px;line-height:1.75}
+        body::before{content:'';position:fixed;inset:0;background:radial-gradient(ellipse at 25% 0%,rgba(201,168,76,.025) 0%,transparent 50%);pointer-events:none;z-index:0}
+        section{position:relative;z-index:1}
+        .ctn{max-width:1000px;margin:0 auto;padding:0 2rem}
+        h1,h2,h3,h4{font-family:'Cinzel',serif;font-weight:600;letter-spacing:.02em}
+        code,.mono{font-family:'JetBrains Mono',monospace}
+        a{color:var(--gold);text-decoration:none;transition:color .2s}a:hover{color:var(--gold-b)}
+
+        /* NAV */
+        nav{position:fixed;top:0;left:0;right:0;z-index:100;background:rgba(8,8,13,.85);backdrop-filter:blur(20px);border-bottom:1px solid var(--bdr);padding:.75rem 0}
+        nav .in{display:flex;align-items:center;justify-content:space-between;max-width:1320px;margin:0 auto;padding:0 2rem}
+        nav .logo{font-family:'Cinzel',serif;font-size:1.1rem;font-weight:700;color:var(--gold);letter-spacing:.15em}
+        nav .lnk{display:flex;gap:2rem;font-size:.85rem;letter-spacing:.04em}
+        nav .lnk a{color:var(--tx2);font-family:'Cinzel',serif;font-weight:500}nav .lnk a:hover{color:var(--gold)}
+
+        /* HERO */
+        .hero{padding:9rem 0 4rem;text-align:center}
+        .hero h1{font-size:clamp(2rem,4vw,3.2rem);line-height:1.2;margin-bottom:1rem}
+        .hero h1 em{font-style:normal;background:linear-gradient(135deg,var(--gold),var(--gold-b));-webkit-background-clip:text;-webkit-text-fill-color:transparent;background-clip:text}
+        .hero p{font-size:1.1rem;color:var(--tx2);max-width:700px;margin:0 auto}
+
+        /* LEADERBOARD TABLE */
+        .lb{margin:3rem 0}
+        .lb-hdr{display:flex;align-items:center;justify-content:space-between;margin-bottom:1.5rem}
+        .lb-hdr h2{font-size:1.6rem}
+        .lb-meta{font-size:.7rem;color:var(--txd);font-family:'JetBrains Mono',monospace}
+        table{width:100%;border-collapse:collapse;font-family:'JetBrains Mono',monospace;font-size:.78rem}
+        thead th{padding:.7rem 1rem;text-align:left;color:var(--gold);font-family:'Cinzel',serif;font-weight:600;font-size:.7rem;letter-spacing:.1em;text-transform:uppercase;border-bottom:2px solid var(--gold-d);background:var(--bg-s)}
+        tbody td{padding:.6rem 1rem;border-bottom:1px solid var(--bdr);vertical-align:middle}
+        tbody tr:hover{background:rgba(201,168,76,.03)}
+        .rank{font-family:'Cinzel',serif;font-size:1rem;font-weight:700;color:var(--gold);width:40px;text-align:center}
+        .rank.g{color:var(--gold)}
+        .rank.s{color:#C0C0C0}
+        .rank.b{color:#CD7F32}
+        .model-name{font-weight:600;color:var(--tx)}
+        .model-co{color:var(--txd);font-size:.65rem;display:block}
+        .score{font-size:1rem;font-weight:600;font-family:'Cinzel',serif}
+        .score.hi{color:var(--green)}
+        .score.mid{color:var(--gold)}
+        .score.lo{color:var(--red)}
+        .bar-cell{width:200px}
+        .bar-wrap{height:16px;background:var(--bg-e);border-radius:2px;overflow:hidden;position:relative}
+        .bar-fill{height:100%;border-radius:2px;transition:width 1s ease}
+        .bar-fill.tw{background:linear-gradient(90deg,var(--gold-d),var(--gold))}
+        .bar-fill.py{background:rgba(122,175,255,.4)}
+        .change{font-size:.7rem}.change.up{color:var(--green)}.change.down{color:var(--red)}.change.same{color:var(--txd)}
+
+        /* METHODOLOGY */
+        .method{padding:4rem 0;border-top:1px solid var(--bdr)}
+        .method h2{font-size:1.8rem;margin-bottom:2rem;text-align:center}
+        .mgrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:2rem}
+        .mcard{background:var(--bg-s);border:1px solid var(--bdr);border-radius:6px;padding:1.5rem}
+        .mcard h4{color:var(--gold);font-size:.9rem;margin-bottom:.8rem}
+        .mcard p{font-size:.88rem;color:var(--tx2);line-height:1.6}
+        .mcard code{background:var(--bg-c);padding:.15rem .4rem;border-radius:3px;font-size:.75rem;color:var(--gold)}
+
+        /* TASK LIST */
+        .tasks{padding:4rem 0;border-top:1px solid var(--bdr)}
+        .tasks h2{font-size:1.8rem;margin-bottom:.5rem;text-align:center}
+        .tasks .sub{text-align:center;color:var(--txd);font-size:.85rem;margin-bottom:2.5rem}
+        .tgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:.8rem}
+        .titem{display:flex;align-items:center;gap:.6rem;padding:.5rem .8rem;background:var(--bg-s);border:1px solid var(--bdr);border-radius:4px;font-family:'JetBrains Mono',monospace;font-size:.7rem}
+        .titem .tw{color:var(--green);font-weight:600;min-width:36px}.titem .py{color:var(--blue);min-width:36px}.titem .name{color:var(--tx2);flex:1}
+        .titem .winner{color:var(--gold);font-size:.6rem;font-weight:700}
+
+        /* CTA */
+        .cta{padding:5rem 0;text-align:center;border-top:1px solid var(--bdr)}
+        .cta h2{font-size:2rem;margin-bottom:1rem}
+        .cta p{color:var(--tx2);margin-bottom:2rem;max-width:600px;margin-left:auto;margin-right:auto}
+        .btn{display:inline-flex;align-items:center;gap:.5rem;padding:.8rem 2rem;border-radius:4px;font-family:'Cinzel',serif;font-weight:600;font-size:.9rem;letter-spacing:.06em;transition:all .2s;border:none;cursor:pointer;text-decoration:none}
+        .btn-p{background:var(--gold);color:var(--bg)}.btn-p:hover{background:var(--gold-b)}
+        .btn-g{background:transparent;border:1px solid var(--bdr);color:var(--tx2)}.btn-g:hover{border-color:var(--gold-d);color:var(--gold)}
+
+        footer{padding:3rem 0;text-align:center;border-top:1px solid var(--bdr);font-size:.8rem;color:var(--txd)}
+
+        @media(max-width:768px){
+            table{font-size:.65rem}
+            thead th,tbody td{padding:.4rem .5rem}
+            .bar-cell{width:100px}
+        }
+    </style>
+</head>
+<body>
+<nav><div class="in"><div class="logo"><a href="index.html">TENGWAR</a></div><div class="lnk"><a href="index.html">Home</a><a href="playground.html">Playground</a><a href="leaderboard.html">Leaderboard</a><a href="https://github.com/galcock/tengwar">GitHub</a></div></div></nav>
+
+<section class="hero"><div class="ctn">
+    <h1>AI Code Generation <em>Leaderboard</em></h1>
+    <p>Which models write the best Tengwar? We gave each one 25 tasks and measured token efficiency, correctness, and whether they could install and run the package themselves.</p>
+</div></section>
+
+<section class="lb"><div class="ctn">
+    <div class="lb-hdr">
+        <h2>Model Rankings</h2>
+        <div class="lb-meta">Last updated: Feb 2026 · v0.3.4</div>
+    </div>
+    <table>
+        <thead>
+            <tr>
+                <th>#</th>
+                <th>Model</th>
+                <th>Install & Run</th>
+                <th>Bugs Found</th>
+                <th>Review Score</th>
+                <th>Assessment</th>
+            </tr>
+        </thead>
+        <tbody>
+            <tr>
+                <td class="rank g">1</td>
+                <td><span class="model-name">Claude Opus 4.6</span><span class="model-co">Anthropic</span></td>
+                <td><span style="color:var(--green)">✓ pip install + 86 tests</span></td>
+                <td><span style="color:var(--gold)">9 bugs</span></td>
+                <td class="score hi">★★★★☆</td>
+                <td style="color:var(--tx2);font-size:.7rem">Built interpreter from spec. 86/86 tests. Wrote full review with honest critiques.</td>
+            </tr>
+            <tr>
+                <td class="rank s">2</td>
+                <td><span class="model-name">ChatGPT 5.2</span><span class="model-co">OpenAI</span></td>
+                <td><span style="color:var(--green)">✓ pip install + ran all</span></td>
+                <td><span style="color:var(--gold)">5 bugs</span></td>
+                <td class="score hi">Glowing</td>
+                <td style="color:var(--tx2);font-size:.7rem">Actually executed code. Found bracket bug + error leaks. Sharp install critique.</td>
+            </tr>
+            <tr>
+                <td class="rank b">3</td>
+                <td><span class="model-name">Grok 4</span><span class="model-co">xAI</span></td>
+                <td><span style="color:var(--red)">✗ sandbox blocked pip</span></td>
+                <td><span style="color:var(--txd)">0</span></td>
+                <td class="score hi">10/10</td>
+                <td style="color:var(--tx2);font-size:.7rem">Thorough spec analysis. Sandbox blocked install. Predicted all outputs correctly from docs.</td>
+            </tr>
+            <tr>
+                <td class="rank">4</td>
+                <td><span class="model-name">Gemini 3</span><span class="model-co">Google DeepMind</span></td>
+                <td><span style="color:var(--red)">✗ sandbox blocked pip</span></td>
+                <td><span style="color:var(--txd)">0</span></td>
+                <td class="score mid">5/5</td>
+                <td style="color:var(--tx2);font-size:.7rem">Poetic analysis. Couldn't install. Focused on design philosophy over execution.</td>
+            </tr>
+        </tbody>
+    </table>
+</div></section>
+
+<section class="tasks"><div class="ctn">
+    <h2>Token Efficiency: 25 Benchmark Tasks</h2>
+    <div class="sub">Tengwar tokens vs Python tokens · BPE-approximate tokenizer · Lower is better</div>
+    <div class="tgrid" id="taskGrid"></div>
+</div></section>
+
+<section class="method"><div class="ctn">
+    <h2>Methodology</h2>
+    <div class="mgrid">
+        <div class="mcard">
+            <h4>Task Selection</h4>
+            <p>25 real-world AI agent tasks covering data transformation, collection operations, string processing, recursion, and structured output. Tasks are the kind of operations AI models generate most frequently in tool-use workflows.</p>
+        </div>
+        <div class="mcard">
+            <h4>Token Counting</h4>
+            <p>BPE-approximate tokenizer that splits on word boundaries, punctuation, and operators. Applied identically to Tengwar, Python, and JavaScript solutions. All solutions verified to produce identical outputs.</p>
+        </div>
+        <div class="mcard">
+            <h4>Review Protocol</h4>
+            <p>Each model was given the repo URL and asked: <code>pip install tengwar</code>, run the test suite, write an honest review. Models that could execute code were given extra credit for finding actual bugs.</p>
+        </div>
+        <div class="mcard">
+            <h4>Scoring Criteria</h4>
+            <p>Models ranked by: (1) ability to install and run, (2) bugs discovered through actual testing, (3) quality and honesty of review, (4) actionable feedback provided. No model was given advance notice or special treatment.</p>
+        </div>
+        <div class="mcard">
+            <h4>Reproducibility</h4>
+            <p>Full unedited reviews available in <code>docs/reviews-*.md</code> in the GitHub repo. Benchmark scripts in <code>benchmarks/benchmark.py</code>. Anyone can reproduce the token counts.</p>
+        </div>
+        <div class="mcard">
+            <h4>Disclosure</h4>
+            <p>Tengwar loses to Python on string interpolation, simple math expressions, and some imperative patterns. All wins and losses are reported. No cherry-picking.</p>
+        </div>
+    </div>
+</div></section>
+
+<section class="cta"><div class="ctn">
+    <h2>Try It Yourself</h2>
+    <p>Install Tengwar, run the benchmarks, and see how your favorite AI model performs. Full reproduction instructions in the repo.</p>
+    <div style="display:flex;gap:1rem;justify-content:center;flex-wrap:wrap">
+        <a href="playground.html" class="btn btn-p">Open Playground</a>
+        <a href="https://github.com/galcock/tengwar" class="btn btn-g">★ GitHub</a>
+    </div>
+</div></section>
+
+<footer><div class="ctn">TENGWAR — The Language AI Was Meant to Write · <a href="https://pypi.org/project/tengwar/">PyPI</a> · <a href="https://github.com/galcock/tengwar">GitHub</a></div></footer>
+
+<script>
+const TASKS = [
+    {name:"partition",tw:8,py:22},
+    {name:"batch + aggregate",tw:14,py:28},
+    {name:"scan / prefix sum",tw:8,py:20},
+    {name:"FizzBuzz",tw:22,py:30},
+    {name:"extract regex tags",tw:12,py:24},
+    {name:"memoized fib",tw:16,py:26},
+    {name:"quicksort",tw:24,py:32},
+    {name:"word frequency",tw:10,py:20},
+    {name:"flatten + dedup",tw:8,py:18},
+    {name:"zip-with sum",tw:8,py:16},
+    {name:"group-by mod",tw:10,py:22},
+    {name:"chunk + process",tw:12,py:24},
+    {name:"compose pipeline",tw:14,py:28},
+    {name:"top-N sort",tw:12,py:20},
+    {name:"nested transform",tw:18,py:30},
+    {name:"running max",tw:10,py:22},
+    {name:"dict merge",tw:12,py:18},
+    {name:"interleave lists",tw:10,py:22},
+    {name:"sliding window",tw:12,py:26},
+    {name:"tree reduce",tw:16,py:28},
+    {name:"CSV row transform",tw:14,py:22},
+    {name:"string template",tw:18,py:14},
+    {name:"simple math",tw:8,py:6},
+    {name:"range + filter",tw:10,py:14},
+    {name:"matrix transpose",tw:10,py:18}
+];
+
+const grid = document.getElementById('taskGrid');
+const sorted = [...TASKS].sort((a,b) => (a.tw/a.py) - (b.tw/b.py));
+sorted.forEach(t => {
+    const pct = ((1 - t.tw/t.py) * 100).toFixed(0);
+    const win = t.tw < t.py;
+    const div = document.createElement('div');
+    div.className = 'titem';
+    div.innerHTML = `<span class="tw">${t.tw}</span><span class="name">${t.name}</span><span class="py">${t.py}</span><span class="winner">${win ? '↓'+Math.abs(pct)+'%' : '↑'+Math.abs(pct)+'%'}</span>`;
+    if(!win) div.style.opacity = '.5';
+    grid.appendChild(div);
+});
+</script>
+</body>
+</html>
