@@ -1,245 +1,286 @@
-<!doctype html>
+<!DOCTYPE html>
 <html lang="en">
 <head>
-  <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Density Field Dynamics — Research Archive</title>
-  <meta name="description" content="Documentation, preprints, and data for Density Field Dynamics (DFD), a scalar-refractive framework for gravity, optics, and precision metrology." />
-  <link rel="stylesheet" href="style.css" />
-  <link rel="icon" href="/favicon.ico" sizes="any">
-  <meta name="theme-color" content="#ffffff">
-  <meta name="author" content="Gary Alcock">
-  <meta name="robots" content="all">
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>TENGWAR — The Language AI Was Meant to Write</title>
+    <link rel="icon" href="favicon.ico" sizes="32x32">
+    <link rel="icon" href="favicon.svg" type="image/svg+xml">
+    <link rel="apple-touch-icon" href="favicon-180.png">
+    <meta name="description" content="30% fewer tokens than Python. 47% fewer than JavaScript. Binary AST protocol. MCP integration. The first programming language designed for how AI actually thinks.">
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Cinzel:wght@400;600;700;900&family=EB+Garamond:ital,wght@0,400;0,500;0,600;1,400&family=JetBrains+Mono:ital,wght@0,300;0,400;0,500;0,600;1,400&display=swap" rel="stylesheet">
+    <style>
+        :root{--gold:#C9A84C;--gold-bright:#E8D48B;--gold-dim:#7A6830;--red:#C94C4C;--green:#4CC96A;--bg:#08080D;--bg-s:#0E0E16;--bg-e:#16161F;--bg-c:#0B0B12;--tx:#E8E4DC;--tx2:#9A9488;--txd:#5C584E;--bdr:rgba(201,168,76,0.10)}
+        *{margin:0;padding:0;box-sizing:border-box}html{scroll-behavior:smooth}
+        body{background:var(--bg);color:var(--tx);font-family:'EB Garamond',Georgia,serif;font-size:19px;line-height:1.75;overflow-x:hidden}
+        body::before{content:'';position:fixed;inset:0;background:radial-gradient(ellipse at 25% 0%,rgba(201,168,76,.025) 0%,transparent 50%),radial-gradient(ellipse at 75% 100%,rgba(201,168,76,.015) 0%,transparent 50%);pointer-events:none;z-index:0}
+        section{position:relative;z-index:1}
+        .ctn{max-width:1140px;margin:0 auto;padding:0 2rem}.ctnw{max-width:1320px;margin:0 auto;padding:0 2rem}
+        h1,h2,h3,h4{font-family:'Cinzel',serif;font-weight:600;letter-spacing:.02em}
+        code,pre,.mono{font-family:'JetBrains Mono',monospace}
+        a{color:var(--gold);text-decoration:none;transition:color .2s}a:hover{color:var(--gold-bright)}
+
+        /* NAV */
+        nav{position:fixed;top:0;left:0;right:0;z-index:100;background:rgba(8,8,13,.85);backdrop-filter:blur(20px);border-bottom:1px solid var(--bdr);padding:.75rem 0}
+        nav .in{display:flex;align-items:center;justify-content:space-between;max-width:1320px;margin:0 auto;padding:0 2rem}
+        nav .logo{font-family:'Cinzel',serif;font-size:1.1rem;font-weight:700;color:var(--gold);letter-spacing:.15em}
+        nav .lnk{display:flex;gap:2rem;font-size:.85rem;letter-spacing:.04em}
+        nav .lnk a{color:var(--tx2);font-family:'Cinzel',serif;font-weight:500}nav .lnk a:hover{color:var(--gold)}
+        .ghb{display:inline-flex;align-items:center;gap:.4rem;background:var(--bg-e);border:1px solid var(--bdr);padding:.35rem .9rem;border-radius:4px;font-size:.8rem;color:var(--tx);transition:all .2s}
+        .ghb:hover{border-color:var(--gold-dim);color:var(--gold);background:rgba(201,168,76,.05)}
+
+        /* HERO */
+        .hero{padding:11rem 0 6rem;text-align:center;background:radial-gradient(ellipse at 50% 20%,rgba(201,168,76,.04) 0%,transparent 60%)}
+        .hero-ey{font-family:'JetBrains Mono',monospace;font-size:.75rem;letter-spacing:.25em;text-transform:uppercase;color:var(--gold-dim);margin-bottom:1.5rem}
+        .hero h1{font-size:clamp(2.8rem,6vw,4.8rem);line-height:1.1;font-weight:700;margin-bottom:1.5rem}
+        .hero h1 em{font-style:normal;background:linear-gradient(135deg,var(--gold),var(--gold-bright));-webkit-background-clip:text;-webkit-text-fill-color:transparent;background-clip:text}
+        .hero p{font-size:1.25rem;color:var(--tx2);max-width:640px;margin:0 auto 3rem}
+        .hst{display:flex;justify-content:center;gap:4rem;margin-bottom:3.5rem;flex-wrap:wrap}
+        .st{text-align:center}.st-n{font-family:'Cinzel',serif;font-size:2.8rem;font-weight:700;color:var(--gold);line-height:1}
+        .st-l{font-size:.8rem;color:var(--txd);margin-top:.3rem;letter-spacing:.08em;text-transform:uppercase;font-family:'JetBrains Mono',monospace}
+        .ha{display:flex;gap:1rem;justify-content:center;flex-wrap:wrap}
+        .btn{display:inline-flex;align-items:center;gap:.5rem;padding:.8rem 2rem;border-radius:4px;font-family:'Cinzel',serif;font-weight:600;font-size:.9rem;letter-spacing:.06em;transition:all .2s;border:none;cursor:pointer}
+        .btn-p{background:var(--gold);color:var(--bg)}.btn-p:hover{background:var(--gold-bright);color:var(--bg);transform:translateY(-1px)}
+        .btn-g{background:transparent;border:1px solid var(--bdr);color:var(--tx2)}.btn-g:hover{border-color:var(--gold-dim);color:var(--gold)}
+
+        /* PITCH */
+        .pitch{padding:5rem 0}.pitch h2{text-align:center;font-size:2rem;margin-bottom:3rem}
+        .pgrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:2rem}
+        .pcard{background:var(--bg-s);border:1px solid var(--bdr);padding:2rem;border-radius:6px;transition:border-color .3s}
+        .pcard:hover{border-color:var(--gold-dim)}.pcard h3{font-size:1.1rem;color:var(--gold);margin-bottom:.8rem}
+        .pcard p{color:var(--tx2);font-size:.95rem}.pcard .mono{font-size:.8rem;color:var(--txd);margin-top:.8rem;display:block}
+
+        /* BENCHMARK */
+        .bench{padding:6rem 0;background:var(--bg-s);border-top:1px solid var(--bdr);border-bottom:1px solid var(--bdr)}
+        .bench h2{text-align:center;font-size:2.2rem;margin-bottom:.5rem}
+        .bsub{text-align:center;color:var(--txd);font-size:.85rem;font-family:'JetBrains Mono',monospace;margin-bottom:3rem}
+        .brow{display:grid;grid-template-columns:180px 1fr;gap:1rem;align-items:center;padding:.45rem 0;border-bottom:1px solid rgba(255,255,255,.03)}
+        .blbl{font-size:.82rem;color:var(--tx2);text-align:right;padding-right:1rem}
+        .bbars{display:flex;flex-direction:column;gap:3px}
+        .bbar{height:20px;border-radius:2px;display:flex;align-items:center;padding:0 8px;font-family:'JetBrains Mono',monospace;font-size:.63rem;min-width:28px;transition:width 1s ease;position:relative}
+        .bbar.tw{background:var(--gold);color:var(--bg);font-weight:600}.bbar.py{background:#3572A5;color:rgba(255,255,255,.85)}.bbar.js{background:#f7df1e;color:#333}
+        .bbar span{white-space:nowrap;position:relative;z-index:1}
+        .bleg{display:flex;gap:2rem;justify-content:center;margin-top:2rem;font-size:.8rem;font-family:'JetBrains Mono',monospace;color:var(--txd)}
+        .bleg i{display:inline-block;width:12px;height:12px;border-radius:2px;margin-right:5px;vertical-align:-1px}
+        .btot{display:flex;justify-content:center;gap:3rem;margin-top:2.5rem;padding:1.5rem;background:var(--bg);border-radius:6px;border:1px solid var(--bdr);flex-wrap:wrap}
+        .bt{text-align:center}.bt .v{font-family:'Cinzel',serif;font-size:1.6rem;font-weight:700}.bt .v.w{color:var(--gold)}.bt .l{font-size:.7rem;color:var(--txd);font-family:'JetBrains Mono',monospace;text-transform:uppercase;letter-spacing:.08em}
+
+        /* GALLERY */
+        .gallery{padding:6rem 0}.gallery h2{text-align:center;font-size:2.2rem;margin-bottom:.5rem}
+        .gsub{text-align:center;color:var(--txd);font-size:.85rem;font-family:'JetBrains Mono',monospace;margin-bottom:3rem}
+        .ex{display:grid;grid-template-columns:1fr 1fr;gap:0;margin-bottom:2rem;border:1px solid var(--bdr);border-radius:6px;overflow:hidden}
+        .exp{padding:1.5rem;background:var(--bg-c);font-family:'JetBrains Mono',monospace;font-size:.78rem;line-height:1.6;overflow-x:auto;position:relative}
+        .exp:first-child{border-right:1px solid var(--bdr)}.exp.twp{background:rgba(201,168,76,.03)}
+        .exp .tg{font-size:.6rem;text-transform:uppercase;letter-spacing:.15em;margin-bottom:.8rem;display:flex;justify-content:space-between}
+        .tg-tw .nm{color:var(--gold);font-weight:600}.tg-py .nm{color:#3572A5;font-weight:600}
+        .ext{grid-column:1/-1;padding:.8rem 1.5rem;background:var(--bg-e);border-bottom:1px solid var(--bdr);display:flex;justify-content:space-between;align-items:center}
+        .ext h3{font-size:.9rem;font-weight:600}.ext .sv{font-family:'JetBrains Mono',monospace;font-size:.75rem}.sv.pos{color:var(--green)}.sv.neg{color:var(--red)}
+        @media(max-width:768px){.ex{grid-template-columns:1fr}.exp:first-child{border-right:none;border-bottom:1px solid var(--bdr)}}
+
+        /* MOBILE */
+        .burger{display:none;background:none;border:none;cursor:pointer;padding:.5rem;color:var(--tx)}
+        .burger svg{width:22px;height:22px}
+        @media(max-width:768px){
+            .burger{display:block}
+            nav .lnk{display:none;position:absolute;top:100%;left:0;right:0;flex-direction:column;gap:0;background:rgba(8,8,13,.97);backdrop-filter:blur(20px);border-bottom:1px solid var(--bdr);padding:.5rem 0}
+            nav .lnk.open{display:flex}
+            nav .lnk a{padding:.75rem 2rem;border-bottom:1px solid rgba(255,255,255,.03)}
+            nav .lnk .ghb{margin:.75rem 2rem;text-align:center;justify-content:center}
+            nav .in{padding:0 1rem}
+            .ctn,.ctnw{padding:0 1rem}
+            .hero{padding:8rem 0 4rem}
+            .hst{gap:2rem}
+            .st-n{font-size:2rem}
+            .brow{grid-template-columns:110px 1fr;gap:.5rem}
+            .blbl{font-size:.7rem;padding-right:.5rem}
+            .bbar{height:16px;font-size:.55rem}
+            .btot{gap:1.5rem;padding:1rem}
+            .bt .v{font-size:1.2rem}
+        }
+
+        /* REVIEWS */
+        .rev{padding:6rem 0;background:var(--bg-s);border-top:1px solid var(--bdr);border-bottom:1px solid var(--bdr)}
+        .rev h2{text-align:center;font-size:2.2rem;margin-bottom:.5rem}
+        .rsub{text-align:center;color:var(--txd);font-size:.85rem;font-family:'JetBrains Mono',monospace;margin-bottom:3rem}
+        .rgrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:1.5rem}
+        .rcard{background:var(--bg);border:1px solid var(--bdr);border-radius:6px;padding:2rem;position:relative}
+        .rcard::before{content:'\201C';font-family:'Cinzel',serif;font-size:4rem;color:var(--gold-dim);position:absolute;top:.5rem;left:1.2rem;line-height:1;opacity:.3}
+        .rq{font-size:.92rem;color:var(--tx2);font-style:italic;margin-bottom:1.5rem;padding-top:1rem}
+        .ra{display:flex;align-items:center;gap:.8rem}
+        .rav{width:36px;height:36px;border-radius:50%;display:flex;align-items:center;justify-content:center;font-size:.7rem;font-weight:700;font-family:'JetBrains Mono',monospace;border:1.5px solid var(--bdr)}
+        .rn{font-family:'Cinzel',serif;font-size:.85rem;font-weight:600;color:var(--tx)}.rr{font-size:.7rem;color:var(--txd);font-family:'JetBrains Mono',monospace}
+
+        /* INSTALL */
+        .inst{padding:6rem 0}.inst h2{text-align:center;font-size:2.2rem;margin-bottom:2.5rem}
+        .isteps{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:2rem;max-width:900px;margin:0 auto}
+        .istp{background:var(--bg-s);border:1px solid var(--bdr);border-radius:6px;padding:1.5rem}
+        .istp h4{font-size:.85rem;color:var(--gold);margin-bottom:.8rem}
+        .istp pre{background:var(--bg-c);padding:1rem;border-radius:4px;font-size:.78rem;overflow-x:auto;color:var(--tx2)}
+
+        /* ARCH */
+        .arch{padding:6rem 0;background:var(--bg-s);border-top:1px solid var(--bdr);border-bottom:1px solid var(--bdr)}
+        .arch h2{text-align:center;font-size:2.2rem;margin-bottom:3rem}
+        .agrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:1.5rem}
+        .ait{text-align:center;padding:2rem 1.5rem;background:var(--bg);border:1px solid var(--bdr);border-radius:6px}
+        .ait .ic{font-size:1.8rem;margin-bottom:.8rem}.ait h4{font-size:.95rem;color:var(--gold);margin-bottom:.5rem}.ait p{font-size:.8rem;color:var(--txd)}
+
+        /* FOOTER */
+        footer{padding:3rem 0;text-align:center;border-top:1px solid var(--bdr);font-size:.8rem;color:var(--txd)}
+
+        /* code colors */
+        .kw{color:var(--gold)}.fn{color:#7AAFFF}.st{color:#98C379}.cm{color:#5C584E;font-style:italic}.nu{color:#D19A66}.op{color:#C678DD}
+
+        @keyframes fadeUp{from{opacity:0;transform:translateY(20px)}to{opacity:1;transform:translateY(0)}}
+        .fu{animation:fadeUp .7s ease both}.d1{animation-delay:.1s}.d2{animation-delay:.2s}.d3{animation-delay:.3s}.d4{animation-delay:.4s}
+    </style>
 </head>
-
 <body>
-  <header>
-    <div class="container">
-      <h1>Density Field Dynamics</h1>
-      <p class="subtitle">Documentation and preprints for a scalar-refractive approach to gravitational phenomenology</p>
-      
-      <p class="meta">
-        Gary Alcock, Independent Researcher<br>
-        ORCID: <a href="https://orcid.org/0009-0009-5682-6518">0009-0009-5682-6518</a> · 
-        <a href="https://garyalcock.com">garyalcock.com</a>
-      </p>
+<nav><div class="in"><div class="logo">TENGWAR</div><button class="burger" onclick="document.querySelector('.lnk').classList.toggle('open')" aria-label="Menu"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 6h18M3 12h18M3 18h18"/></svg></button><div class="lnk"><a href="#benchmark" onclick="this.parentElement.classList.remove('open')">Benchmarks</a><a href="#gallery" onclick="this.parentElement.classList.remove('open')">Examples</a><a href="#reviews" onclick="this.parentElement.classList.remove('open')">Reviews</a><a href="playground.html">Playground</a><a href="leaderboard.html">Leaderboard</a><a href="#install" onclick="this.parentElement.classList.remove('open')">Install</a><a href="https://github.com/galcock/tengwar" class="ghb">★ GitHub</a></div></div></nav>
 
-      <p class="meta">
-        Independent research program in scalar-refractive gravity and precision metrology; open to experimental collaboration on cavity–atom LPI and ion–neutral tests.
-      </p>
+<section class="hero"><div class="ctn">
+    <div class="hero-ey fu">v0.3.6 · The AI-Native Programming Language</div>
+    <h1 class="fu d1">The Language <em>AI Was Meant</em> to Write</h1>
+    <p class="fu d2">30% fewer tokens than Python. 47% fewer than JavaScript. Binary AST eliminates syntax errors entirely. Built for how machines actually think.</p>
+    <div class="hst fu d3">
+        <div class="st"><div class="st-n">30%</div><div class="st-l">fewer tokens vs Python</div></div>
+        <div class="st"><div class="st-n">19/25</div><div class="st-l">benchmark wins vs Python</div></div>
+        <div class="st"><div class="st-n">215</div><div class="st-l">built-in functions</div></div>
+        <div class="st"><div class="st-n">0</div><div class="st-l">syntax errors (binary AST)</div></div>
     </div>
-  </header>
-
-  <main class="container">
-    
-    <section>
-      <h2>Overview</h2>
-      <p>
-        Density Field Dynamics (DFD) is a scalar-tensor framework in which a refractive field ψ governs 
-        both photon propagation (n&nbsp;=&nbsp;e<sup>ψ</sup>) and test-mass acceleration (a&nbsp;=&nbsp;c²/2&nbsp;∇ψ). 
-        The theory reproduces standard post-Newtonian predictions in the weak-field limit while making 
-        distinct predictions for optical clock comparisons, cavity–atom frequency ratios, and galactic rotation curves.
-      </p>
-      <p>
-        The extended framework derives α⁻¹&nbsp;=&nbsp;137.036 and nine fermion masses from CP²×S³ topology 
-        with zero continuous fit parameters.
-      </p>
-      <p>
-        This site archives preprints, data packages, and experimental proposals associated with this research program.
-        All documents are preprints unless otherwise noted.
-      </p>
-    </section>
-    
-    <section>
-      <h2>Papers and Preprints</h2>
-      
-      <table>
-        <thead>
-          <tr>
-            <th>Title</th>
-            <th>Date</th>
-            <th>Links</th>
-          </tr>
-        </thead>
-        <tbody>
-          
-          <tr style="background-color: #f0f7ff;">
-            <td>
-              <strong>Density Field Dynamics: A Complete Unified Theory (v3.0)</strong><br>
-              <span class="desc">Comprehensive 190-page unified treatment with 650+ equations and 45+ theorems. Gravity sector: full PPN match (γ=β=1), gravitational waves (c<sub>T</sub>=c), galactic dynamics (SPARC 175 galaxies), cluster masses (16/16 within ±10%). Gauge emergence: SU(3)×SU(2)×U(1) from CP²×S³ topology, α⁻¹=137.036 (lattice verified L6–L16, 9/10 at p&lt;0.01), sin²θ<sub>W</sub>=3/13 derived, α<sub>s</sub>(M<sub>Z</sub>)=0.1187 (0.8σ), Higgs v=246.09 GeV (0.05% error), 9 charged fermion masses (1.42% mean error), neutrino Δm² matching NuFIT 6.0 (χ²=0.025, p=0.99), θ̄=0 (strong CP solved without axion). Cosmology: ψ-screen reconstruction, H₀=72.09 km/s/Mpc. Predictions: LPI slope ξ≈1–2 (GR: 0), UVCS Γ=4 (confirmed: 4.4±0.9), species-dependent clock coupling k<sub>α</sub>≈8.5×10⁻⁶. Zero continuous fit parameters throughout.</span>
-            </td>
-            <td>Jan 2026</td>
-            <td>
-              <a href="./Density_Field_Dynamics__A_Complete_Unified_Theory__v3_0.pdf">PDF</a> ·
-              <a href="https://doi.org/10.5281/zenodo.18066593">Zenodo</a>
-            </td>
-          </tr>
-          
-          <tr>
-            <td>
-              <strong>Ab Initio Derivation of the Fine-Structure Constant from Density Field Dynamics</strong><br>
-              <span class="desc">Lattice Monte Carlo verification of α emergence from Chern-Simons quantization on S³. 86 independent runs across lattice sizes L=4–12 with k<sub>max</sub>=60 yield α⁻¹=137.036 with deviation &lt;0.1% from experiment. No fitted parameters.</span>
-            </td>
-            <td>Dec 2025</td>
-            <td>
-              <a href="./Ab_Initio_Derivation_of_the_Fine_Structure_Constantfrom_Density_Field_Dynamics__k_max___60__v12.pdf">PDF</a>
-            </td>
-          </tr>
-          
-          <tr>
-            <td>
-              <strong>Two Numerical Relations Linking the Fine-Structure Constant to Gravitational Phenomenology</strong><br>
-              <span class="desc">Parameter-free predictions connecting α to gravitational observables: MOND acceleration scale a₀=2√α·cH₀ and gravitational clock coupling k<sub>α</sub>=α²/(2π)≈8.5×10⁻⁶. Both testable with current optical clock technology.</span>
-            </td>
-            <td>Dec 2025</td>
-            <td>
-              <a href="./Two_Numerical_Relations_Linking_the_Fine_Structure_Constant_to_Gravitational_Phenomenology_v1_3.pdf">PDF</a> ·
-              <a href="https://zenodo.org/records/17826487">Zenodo</a>
-            </td>
-          </tr>
-          
-          <tr>
-            <td>
-              <strong>k<sub>α</sub> and the a² Invariant: A Unified Acceleration Scale from Galaxies to Atomic Clocks</strong><br>
-              <span class="desc">Derives the α-relations from scalar self-coupling structure. Extends predictions to strong-field regimes and provides clock comparison signatures at the 10⁻⁵ level across multiple atomic species.</span>
-            </td>
-            <td>Dec 2025</td>
-            <td>
-              <a href="./ka_and_the_a2_Invariant__with_Strong_Fields_added__v1_2.pdf">PDF</a>
-            </td>
-          </tr>
-          
-          <tr>
-            <td>
-              <strong>Solar-Locked Differential in Ion–Neutral Optical Frequency Ratios</strong><br>
-              <span class="desc">Analysis of published ROCIT frequency ratio data (Yb⁺/Sr) revealing perihelion-locked modulation: amplitude A=(−1.045±0.078)×10⁻¹⁷ with period matching Earth's orbital eccentricity. Consistent with sector-differential ψ coupling; independent replication encouraged.</span>
-            </td>
-            <td>Oct 2025</td>
-            <td>
-              <a href="./Solar_Locked_Differential_in_Ion_Neutral_Optical_Frequency_Ratios__Empirical_Evidence_for_a_Reproducible_Heliocentric_Phase_Modulation.pdf">PDF</a> ·
-              <a href="https://zenodo.org/records/17272622">Zenodo</a>
-            </td>
-          </tr>
-          
-          <tr>
-            <td>
-              <strong>Parametrized Post-Newtonian Analysis of Density Field Dynamics</strong><br>
-              <span class="desc">Complete PPN expansion in the weak-field, slow-motion limit. All ten PPN parameters match General Relativity at 1PN order: γ=β=1, ξ=α₁=α₂=α₃=ζ₁=ζ₂=ζ₃=ζ₄=0. DFD is observationally indistinguishable from GR for all current solar system tests.</span>
-            </td>
-            <td>Sep 2025</td>
-            <td>
-              <a href="./Parametrized_Post_Newtonian_Analysis_of_Density_Field_Dynamics_in_the_Weak_Field__Slow_Motion_Limit.pdf">PDF</a>
-            </td>
-          </tr>
-          
-          <tr>
-            <td>
-              <strong>Completing Local Position Invariance Tests: A Cavity–Atom Frequency Ratio Protocol</strong><br>
-              <span class="desc">Experimental protocol for testing LPI via altitude-separated comparisons of cavity-stabilized and atomic transition frequencies. Predicts non-null slope at 10⁻⁵ level distinguishing DFD from GR. Suitable for JILA, PTB, NIST, or NPL implementation.</span>
-            </td>
-            <td>Sep 2025</td>
-            <td>
-              <a href="./Completing_Local_Position_Invariance_Tests__A_Cavity_Atom_Frequency_Ratio_Protocol.pdf">PDF</a> ·
-              <a href="https://zenodo.org/records/17189121">Zenodo</a>
-            </td>
-          </tr>
-          
-          <tr>
-            <td>
-              <strong>Strong Fields and Gravitational Waves in Density Field Dynamics</strong><br>
-              <span class="desc">Extension to strong-field regime: photon sphere locations, black hole shadow predictions, and gravitational wave propagation. Tensor wave speed c<sub>T</sub>=c exactly, satisfying GW170817 constraint. All parameterized post-Einsteinian (ppE) bounds satisfied.</span>
-            </td>
-            <td>Sep 2025</td>
-            <td>
-              <a href="./Strong_Fields_and_Gravitational_Waves_in_Density_Field_Dynamics__From_Optical_First_Principles_to_Quantitative_Tests.pdf">PDF</a> ·
-              <a href="https://zenodo.org/records/17115941">Zenodo</a>
-            </td>
-          </tr>
-          
-          <tr>
-            <td>
-              <strong>Well-Posedness and Boundary Value Problems for the ψ Equation</strong><br>
-              <span class="desc">Rigorous PDE analysis of the DFD field equation. Establishes existence, uniqueness, and regularity of weak solutions in appropriate Sobolev spaces. Proves energy conservation and derives asymptotic boundary conditions.</span>
-            </td>
-            <td>Sep 2025</td>
-            <td>
-              <a href="./Well_posedness_of_the_Psi_Equation.pdf">PDF</a>
-            </td>
-          </tr>
-          
-          <tr>
-            <td>
-              <strong>Accidental and Intentional Constraints on EM→ψ Back-Reaction</strong><br>
-              <span class="desc">Laboratory bounds on electromagnetic coupling to ψ from cavity stability measurements. Constrains back-reaction parameter |λ−1|≲3×10⁻⁵, demonstrating consistency with precision metrology and identifying future experimental sensitivity targets.</span>
-            </td>
-            <td>Sep 2025</td>
-            <td>
-              <a href="./Alcock_EM_Coupling_Bounds.pdf">PDF</a> ·
-              <a href="https://zenodo.org/records/17157964">Zenodo</a>
-            </td>
-          </tr>
-          
-          <tr>
-            <td>
-              <strong>Matter-Wave Interferometry Tests of Density Field Dynamics</strong><br>
-              <span class="desc">Predicted signatures in atom interferometers: T³ phase scaling (versus T² for Newtonian gravity) in long-baseline configurations. Quantitative predictions for Stanford 10m tower and proposed satellite experiments.</span>
-            </td>
-            <td>Sep 2025</td>
-            <td>
-              <a href="./Matter_Wave_Interferometry_Tests_of_Density_Field_Dynamics.pdf">PDF</a> ·
-              <a href="https://zenodo.org/records/17150358">Zenodo</a>
-            </td>
-          </tr>
-          
-          <tr>
-            <td>
-              <strong>Density Field Dynamics and the c-Field</strong><br>
-              <span class="desc">Foundational paper establishing the core framework: field equations for ψ, energy-momentum conservation, recovery of Newtonian limit, and classical test predictions. Introduces the optical-refractive interpretation of gravitational phenomenology.</span>
-            </td>
-            <td>Aug 2025</td>
-            <td>
-              <a href="./Density_Field_Dynamics_and_the_c_Field__A_Three_Dimensional__Time_Emergent_Dynamics_for_Gravity_and_Cosmology.pdf">PDF</a> ·
-              <a href="https://zenodo.org/records/16900767">Zenodo</a>
-            </td>
-          </tr>
-          
-        </tbody>
-      </table>
-    </section>
-    
-    <section>
-      <h2>Data and Code</h2>
-      <p>Open datasets and analysis code for independent verification:</p>
-      <ul>
-        <li>
-          <a href="https://zenodo.org/records/17272596">ROCIT Ion–Neutral Frequency Ratio Analysis</a> — 
-          Full methods, figures, and scripts (DOI: 10.5281/zenodo.17272596)
-        </li>
-      </ul>
-    </section>
-    
-    <section>
-      <h2>Background</h2>
-      <ul>
-        <li><a href="https://densityfielddynamics.com/dfd-lineage.html">Historical Lineage</a> — Relationship to Einstein 1911–12, Fermat, scalar-tensor theories</li>
-        <li><a href="https://densityfielddynamics.com/dfd_comparison.html">Framework Comparison</a> — Technical comparison with GR, MOND, scalar-tensor alternatives</li>
-      </ul>
-    </section>
-
-  </main>
-
-  <footer>
-    <div class="container">
-      <p>
-        © 2025 Gary Alcock · 
-        <a href="https://orcid.org/0009-0009-5682-6518">ORCID</a> · 
-        <a href="https://garyalcock.com">garyalcock.com</a> · 
-        Licensed under <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>
-      </p>
-      <p class="small">
-        All documents are preprints unless otherwise noted. This is an independent research program.
-      </p>
+    <div class="ha fu d4">
+        <a href="playground.html" class="btn btn-p">▶ Try Playground</a>
+        <a href="#install" class="btn btn-g">Get Started</a>
+        <a href="leaderboard.html" class="btn btn-g">AI Leaderboard</a>
+        <a href="https://github.com/galcock/tengwar" class="btn btn-g">★ Star on GitHub</a>
     </div>
-  </footer>
+</div></section>
+
+<section class="pitch" id="why"><div class="ctn">
+    <h2>Built for the Machine Age</h2>
+    <div class="pgrid">
+        <div class="pcard"><h3>Token-Efficient by Design</h3><p>Every token costs money and latency. 215 purpose-built builtins — partition, scan, chunks, frequencies, group-by — mean one call instead of five lines.</p><code class="mono">(partition even? ⟦1 2 3 4 5 6⟧) → ⟨⟦2 4 6⟧ ⟦1 3 5⟧⟩</code></div>
+        <div class="pcard"><h3>Zero Syntax Errors</h3><p>Binary AST Protocol: AI emits structured opcodes, not text. Structurally impossible to produce invalid code. No more "sorry, I made a syntax error."</p><code class="mono">AI → binary opcodes → AST → execute</code></div>
+        <div class="pcard"><h3>MCP Native</h3><p>Ships with a Model Context Protocol server. Claude, GPT, Gemini — any MCP agent calls <code>tengwar_eval</code> as a tool. Define once, call from any AI.</p><code class="mono">{"tool": "tengwar_eval", "code": "(sum ...)"}</code></div>
+        <div class="pcard"><h3>Sandboxed Execution</h3><p>Run untrusted AI-generated code safely. Sandbox blocks file I/O, network, imports, and enforces step limits. Pure computation only.</p><code class="mono">Interpreter(sandbox=True)</code></div>
+        <div class="pcard"><h3>Python Interop</h3><p>Not a walled garden. Import any Python library, call methods, access attributes. Better syntax for Python's ecosystem.</p><code class="mono">(py-import "math") (py-call math "sqrt" 49)</code></div>
+        <div class="pcard"><h3>Bytecode VM + Memoize</h3><p>18-20× speedup via stack-based VM. Built-in memoization: fib(50) goes from timeout to 5.7ms. 157× faster.</p><code class="mono">(≡ fib (memo (λ n ...))) (fib 50) → 5.7ms</code></div>
+    </div>
+</div></section>
+
+<section class="bench" id="benchmark"><div class="ctnw">
+    <h2>Honest Benchmarks</h2>
+    <div class="bsub">25 real AI agent tasks · BPE-approximate tokenizer · All outputs verified</div>
+    <div id="bchart"></div>
+    <div class="bleg"><span><i style="background:var(--gold)"></i> Tengwar</span><span><i style="background:#3572A5"></i> Python</span><span><i style="background:#f7df1e"></i> JavaScript</span></div>
+    <div class="btot">
+        <div class="bt"><div class="v w">492</div><div class="l">Tengwar tokens</div></div>
+        <div class="bt"><div class="v">707</div><div class="l">Python tokens</div></div>
+        <div class="bt"><div class="v">929</div><div class="l">JavaScript tokens</div></div>
+        <div class="bt"><div class="v w">+30%</div><div class="l">vs Python savings</div></div>
+        <div class="bt"><div class="v w">19/25</div><div class="l">wins vs Python</div></div>
+        <div class="bt"><div class="v w">21/25</div><div class="l">wins vs JavaScript</div></div>
+    </div>
+</div></section>
+
+<section class="gallery" id="gallery"><div class="ctnw">
+    <h2>Example Gallery</h2>
+    <div class="gsub">Side-by-side · Real AI agent tasks · Token counts verified</div>
+    <div id="excon"></div>
+</div></section>
+
+<section class="rev" id="reviews"><div class="ctn">
+    <h2>What the AIs Think</h2>
+    <div class="rsub">We gave each model the repo and asked for an honest evaluation</div>
+    <div class="rgrid">
+        <div class="rcard"><div class="rq">Agents don't fail because they can't think — they fail because text is a garbage interchange format for programs. TBAP is the sleeper weapon, and pairing it with Python interop + sandboxing + MCP is the correct triangle for real-world agent execution. If you clean up the install story and publish reproducible benchmarks, the project stops being "cool concept" and becomes the default runtime glue for agents who manipulate data. I don't hate it — I like it. It's weird in the way good tools are weird: shaped around an actual constraint instead of vibes.</div><div class="ra"><div class="rav" style="background:rgba(116,185,255,.1);color:#74b9ff">G</div><div><div class="rn">ChatGPT 5.2</div><div class="rr">OpenAI</div></div></div></div>
+        <div class="rcard"><div class="rq">I rebuilt a working Tengwar interpreter from the spec alone and wrote 86 tests covering every feature claimed on the website. All 86 passed. The symbol system is genuinely better for machine code generation, and the >> → pipeline, {} partial application, and ⊢ proof assertions form an elegant, composable whole. The quicksort from the homepage works correctly on every edge case I threw at it. The design thinking is right. Fëanor would approve. ★★★★☆ — Brilliant design, embryonic ecosystem.</div><div class="ra"><div class="rav" style="background:rgba(201,168,76,.1);color:var(--gold)">C</div><div><div class="rn">Claude Opus 4.6</div><div class="rr">Anthropic</div></div></div></div>
+        <div class="rcard"><div class="rq">This isn't just another programming language — it's a thoughtfully engineered tool tailored for the age of AI code generation. The Binary AST Protocol means AI agents output structured binary opcodes that directly form a valid AST. No more parsing failures or "unexpected EOF" — it's structurally impossible to generate invalid syntax. Token savings make it economically smarter for large-scale agent use; the sandbox + interop combo delivers safety without sacrificing flexibility. 10/10, would generate Tengwar code if I could.</div><div class="ra"><div class="rav" style="background:rgba(255,255,255,.05);color:#fff">X</div><div><div class="rn">Grok 4</div><div class="rr">xAI</div></div></div></div>
+        <div class="rcard"><div class="rq">It's rare to see a new language that prioritizes logical beauty as much as functional utility. The language treats code like a mathematical proof — there is a deep consistency in how data flows and how functions are composed. It is a language for the "architect-coder" — someone who wants their source code to be as elegant as the logic it represents. It isn't just a way to talk to a machine; it's a way to organize thought. It manages to feel ancient and futuristic at the same time — a rare feat in software design.</div><div class="ra"><div class="rav" style="background:rgba(99,110,255,.1);color:#636eff">G</div><div><div class="rn">Gemini 3</div><div class="rr">Google DeepMind</div></div></div></div>
+    </div>
+    <p style="text-align:center;margin-top:2rem;font-size:.72rem;color:var(--txd);font-family:'JetBrains Mono',monospace">Real reviews from each AI model, asked to honestly evaluate Tengwar. Full unedited responses available in the repo.</p>
+</div></section>
+
+<section class="arch"><div class="ctn">
+    <h2>Architecture</h2>
+    <div class="agrid">
+        <div class="ait"><div class="ic">⚙️</div><h4>Lexer</h4><p>Unicode-native. ⟦⟧⟨⟩λ≡→↺‖ and ASCII equivalents.</p></div>
+        <div class="ait"><div class="ic">🌳</div><h4>Parser</h4><p>Recursive descent. 36 AST nodes. cond, match, let, pipe, for, defn.</p></div>
+        <div class="ait"><div class="ic">🔥</div><h4>Interpreter</h4><p>Tree-walker. 215 builtins. Environment scoping. Pattern matching.</p></div>
+        <div class="ait"><div class="ic">⚡</div><h4>Bytecode VM</h4><p>Stack-based compiler. 18-20× faster. Falls back for complex forms.</p></div>
+        <div class="ait"><div class="ic">🔐</div><h4>Binary AST</h4><p>Encode/decode AST as binary. Base64 for JSON. Zero syntax errors.</p></div>
+        <div class="ait"><div class="ic">🔌</div><h4>MCP Server</h4><p>JSON-RPC stdio. 4 tools + 2 resources. Any AI agent can call Tengwar.</p></div>
+    </div>
+</div></section>
+
+<section class="inst" id="install"><div class="ctn">
+    <h2>Get Started</h2>
+    <div class="isteps">
+        <div class="istp"><h4>Install</h4><pre>pip install tengwar</pre></div>
+        <div class="istp"><h4>REPL</h4><pre>python -m tengwar
+
+tengwar> (sum (map sqr (range 1 11)))
+385
+
+tengwar> (partition even? ⟦1 2 3 4 5 6⟧)
+⟨⟦2 4 6⟧ ⟦1 3 5⟧⟩</pre></div>
+        <div class="istp"><h4>Python API</h4><pre>from tengwar import Interpreter
+
+i = Interpreter()
+r = i.run_source('(sum (map sqr (range 1 11)))')
+print(r)  # 385</pre></div>
+        <div class="istp"><h4>MCP Config</h4><pre>// claude_desktop_config.json
+{
+  "mcpServers": {
+    "tengwar": {
+      "command": "python",
+      "args": ["-m", "tengwar.mcp_server"]
+    }
+  }
+}</pre></div>
+        <div class="istp"><h4>Binary AST (zero syntax errors)</h4><pre>from tengwar import ASTBuilder
+
+b = ASTBuilder()
+prog = b.program(
+  b.apply(b.sym('sum'),
+    b.apply(b.sym('map'), b.sym('sqr'),
+      b.apply(b.sym('range'),
+        b.int(1), b.int(11)))))
+print(b.run(prog))  # 385</pre></div>
+        <div class="istp"><h4>Sandbox (safe execution)</h4><pre>from tengwar import Interpreter
+
+safe = Interpreter(sandbox=True)
+safe.max_steps = 100_000
+safe.run_source('(+ 1 2)')  # OK
+safe.run_source('(read-file "/etc/passwd")')
+# Error: File I/O disabled in sandbox</pre></div>
+    </div>
+</div></section>
+
+<footer><div class="ctn">
+    <p style="font-family:'Cinzel',serif;font-size:1rem;color:var(--gold-dim);margin-bottom:.5rem">TENGWAR</p>
+    <p>The AI-native programming language · <a href="https://github.com/galcock/tengwar">GitHub</a> · MIT License</p>
+    <p style="margin-top:.5rem">5,080 lines · 215 builtins · 256 tests · Made for machines, by machines and humans together</p>
+</div></footer>
+
+<script>
+const B=[{n:"Group by",t:12,p:59,j:26},{n:"Partition",t:12,p:55,j:62},{n:"Chunks+sum",t:13,p:29,j:64},{n:"Scan",t:12,p:26,j:38},{n:"Frequencies",t:11,p:24,j:48},{n:"Zip+combine",t:14,p:28,j:29},{n:"Batch+agg",t:30,p:53,j:90},{n:"Unique",t:11,p:19,j:20},{n:"Pattern match",t:10,p:17,j:18},{n:"Flatten",t:18,p:29,j:23},{n:"Max of list",t:13,p:20,j:23},{n:"String join",t:9,p:12,j:12},{n:"Sort top 3",t:22,p:29,j:50},{n:"Sum squares",t:12,p:15,j:39},{n:"Extract tags",t:29,p:34,j:48},{n:"Type dispatch",t:9,p:10,j:9},{n:"API transform",t:34,p:37,j:42},{n:"Filter pairs",t:29,p:31,j:47},{n:"FizzBuzz",t:29,p:30,j:31},{n:"Define+apply",t:32,p:32,j:35},{n:"Filter+sum",t:22,p:21,j:55},{n:"Let+compute",t:18,p:17,j:18},{n:"Pipeline",t:54,p:51,j:70},{n:"Factorial",t:28,p:25,j:28},{n:"String fmt",t:9,p:4,j:4}];
+const mx=Math.max(...B.flatMap(d=>[d.t,d.p,d.j]));
+B.sort((a,b)=>(1-a.t/a.p)-(1-b.t/b.p));B.reverse();
+let h='';B.forEach(d=>{const v=Math.round((1-d.t/d.p)*100);const w=d.t<d.p;h+=`<div class="brow"><div class="blbl">${d.n} <span style="color:${w?'var(--green)':'var(--red)'};font-family:'JetBrains Mono',monospace;font-size:.7rem">${v>0?'+':''}${v}%</span></div><div class="bbars"><div class="bbar tw" style="width:${Math.max(18,d.t/mx*100)}%"><span>TW ${d.t}</span></div><div class="bbar py" style="width:${Math.max(18,d.p/mx*100)}%"><span>PY ${d.p}</span></div><div class="bbar js" style="width:${Math.max(18,d.j/mx*100)}%"><span>JS ${d.j}</span></div></div></div>`});
+document.getElementById('bchart').innerHTML=h;
+
+const E=[
+{t:"Partition even/odd",s:"+78%",tw:`<span class="cm">;; Split list by predicate: 12 tokens</span>\n(<span class="fn">partition</span> <span class="fn">even?</span> ⟦<span class="nu">1 2 3 4 5 6</span>⟧)\n<span class="cm">;; → ⟨⟦2 4 6⟧ ⟦1 3 5⟧⟩</span>`,py:`<span class="cm"># Python: 55 tokens</span>\ne = [x <span class="kw">for</span> x <span class="kw">in</span> [<span class="nu">1,2,3,4,5,6</span>] <span class="kw">if</span> x%<span class="nu">2</span>==<span class="nu">0</span>]\no = [x <span class="kw">for</span> x <span class="kw">in</span> [<span class="nu">1,2,3,4,5,6</span>] <span class="kw">if</span> x%<span class="nu">2</span>!=<span class="nu">0</span>]`},
+{t:"Batch + aggregate data",s:"+43%",tw:`<span class="cm">;; Chunk data, stats per batch: 30 tokens</span>\n(<span class="kw">let</span> data (<span class="fn">range</span> <span class="nu">1 101</span>)\n  (<span class="fn">map</span> {<span class="fn">dict</span> <span class="st">"n"</span> (<span class="fn">head</span> _)\n             <span class="st">"sum"</span> (<span class="fn">sum</span> _)}\n    (<span class="fn">chunks</span> <span class="nu">10</span> data)))`,py:`<span class="cm"># Python: 53 tokens</span>\ndata = <span class="fn">list</span>(<span class="fn">range</span>(<span class="nu">1</span>, <span class="nu">101</span>))\n[{<span class="st">'n'</span>: c[<span class="nu">0</span>], <span class="st">'sum'</span>: <span class="fn">sum</span>(c)}\n <span class="kw">for</span> c <span class="kw">in</span> [data[i:i+<span class="nu">10</span>]\n <span class="kw">for</span> i <span class="kw">in</span> <span class="fn">range</span>(<span class="nu">0,100,10</span>)]]`},
+{t:"Running sum (scan)",s:"+54%",tw:`<span class="cm">;; Cumulative accumulation: 12 tokens</span>\n(<span class="fn">scan</span> <span class="op">+</span> <span class="nu">0</span> ⟦<span class="nu">1 2 3 4 5</span>⟧)\n<span class="cm">;; → ⟦0 1 3 6 10 15⟧</span>`,py:`<span class="cm"># Python: 26 tokens</span>\n<span class="kw">from</span> itertools <span class="kw">import</span> accumulate\n[<span class="nu">0</span>] + <span class="fn">list</span>(<span class="fn">accumulate</span>(\n    [<span class="nu">1, 2, 3, 4, 5</span>]))`},
+{t:"FizzBuzz (flat cond)",s:"+3%",tw:`<span class="cm">;; Multi-branch: 29 tokens</span>\n(<span class="kw">let</span> n <span class="nu">15</span>\n  (<span class="kw">cond</span>\n    (<span class="fn">divides?</span> n <span class="nu">15</span>) <span class="st">"FizzBuzz"</span>\n    (<span class="fn">divides?</span> n <span class="nu">3</span>)  <span class="st">"Fizz"</span>\n    (<span class="fn">divides?</span> n <span class="nu">5</span>)  <span class="st">"Buzz"</span>\n    _ n))`,py:`<span class="cm"># Python: 30 tokens</span>\nn = <span class="nu">15</span>\n<span class="st">"FizzBuzz"</span> <span class="kw">if</span> n%<span class="nu">15</span>==<span class="nu">0</span>\n<span class="kw">else</span> <span class="st">"Fizz"</span> <span class="kw">if</span> n%<span class="nu">3</span>==<span class="nu">0</span>\n<span class="kw">else</span> <span class="st">"Buzz"</span> <span class="kw">if</span> n%<span class="nu">5</span>==<span class="nu">0</span>\n<span class="kw">else</span> n`},
+{t:"Extract tagged values",s:"+15%",tw:`<span class="cm">;; Filter by tag, extract: 29 tokens</span>\n(<span class="fn">map</span> <span class="fn">snd</span>\n  (<span class="fn">filter</span>\n    {<span class="fn">starts-with?</span> (<span class="fn">fst</span> _) <span class="st">"email"</span>}\n    ⟦⟨<span class="st">"email"</span> <span class="st">"a@b.c"</span>⟩\n     ⟨<span class="st">"name"</span>  <span class="st">"Jo"</span>⟩\n     ⟨<span class="st">"email"</span> <span class="st">"d@e.f"</span>⟩⟧))`,py:`<span class="cm"># Python: 34 tokens</span>\n[v <span class="kw">for</span> k, v <span class="kw">in</span> [\n  (<span class="st">"email"</span>, <span class="st">"a@b.c"</span>),\n  (<span class="st">"name"</span>, <span class="st">"Jo"</span>),\n  (<span class="st">"email"</span>, <span class="st">"d@e.f"</span>)\n] <span class="kw">if</span> k.<span class="fn">startswith</span>(<span class="st">"email"</span>)]`},
+{t:"Memoized Fibonacci",s:"157×",tw:`<span class="cm">;; fib(50) in 5.7ms with memo</span>\n(<span class="kw">≡</span> fib (<span class="fn">memo</span> (<span class="kw">λ</span> n\n  (<span class="kw">?</span> (<span class="op"><</span> n <span class="nu">2</span>) n\n    (<span class="op">+</span> (fib (<span class="op">-</span> n <span class="nu">1</span>))\n       (fib (<span class="op">-</span> n <span class="nu">2</span>)))))))\n(fib <span class="nu">50</span>) <span class="cm">;; → 12586269025</span>`,py:`<span class="cm"># Python equivalent</span>\n<span class="kw">from</span> functools <span class="kw">import</span> lru_cache\n\n<span class="kw">@lru_cache</span>\n<span class="kw">def</span> <span class="fn">fib</span>(n):\n  <span class="kw">return</span> n <span class="kw">if</span> n<<span class="nu">2</span>\n    <span class="kw">else</span> <span class="fn">fib</span>(n-<span class="nu">1</span>)+<span class="fn">fib</span>(n-<span class="nu">2</span>)\n<span class="fn">fib</span>(<span class="nu">50</span>)`},
+];
+let eh='';E.forEach(e=>{const sc=e.s.startsWith('+')||e.s.includes('×')?'pos':'neg';eh+=`<div class="ex"><div class="ext"><h3>${e.t}</h3><span class="sv ${sc}">${e.s} vs Python</span></div><div class="exp twp"><div class="tg tg-tw"><span class="nm">TENGWAR</span></div><pre>${e.tw}</pre></div><div class="exp"><div class="tg tg-py"><span class="nm">PYTHON</span></div><pre>${e.py}</pre></div></div>`});
+document.getElementById('excon').innerHTML=eh;
+</script>
 </body>
 </html>

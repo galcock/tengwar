@@ -638,9 +638,14 @@ class Interpreter:
         return TengwarVector(new_elements)
 
     def _builtin_slice(self, args):
-        vec, start = args[0], args[1].value
-        end = args[2].value if len(args) > 2 else len(vec.elements)
-        return TengwarVector(vec.elements[start:end])
+        seq, start = args[0], int(self._num_val(args[1]))
+        if isinstance(seq, TengwarStr):
+            end = int(self._num_val(args[2])) if len(args) > 2 else len(seq.value)
+            return TengwarStr(seq.value[start:end])
+        if not isinstance(seq, (TengwarVector, TengwarTuple)):
+            raise RuntimeError_("slice requires a vector, tuple, or string")
+        end = int(self._num_val(args[2])) if len(args) > 2 else len(seq.elements)
+        return TengwarVector(seq.elements[start:end])
 
     def _builtin_map(self, args):
         fn, seq = args[0], args[1]
@@ -1119,8 +1124,16 @@ class Interpreter:
         return TengwarUnit()
 
     def _builtin_index_of(self, args):
-        fn, vec = args[0], args[1]
-        for i, e in enumerate(vec.elements):
+        fn, seq = args[0], args[1]
+        if isinstance(seq, TengwarStr):
+            # For strings with a predicate: search chars
+            for i, ch in enumerate(seq.value):
+                if self._is_truthy(self._call_function(fn, [TengwarStr(ch)])):
+                    return TengwarInt(i)
+            return TengwarInt(-1)
+        if not isinstance(seq, TengwarVector):
+            raise RuntimeError_("index-of requires a vector or string")
+        for i, e in enumerate(seq.elements):
             if self._is_truthy(self._call_function(fn, [e])):
                 return TengwarInt(i)
         return TengwarInt(-1)
@@ -1136,8 +1149,10 @@ class Interpreter:
                 if len(result) >= n:
                     break
             return TengwarVector(result)
+        if isinstance(seq, TengwarStr):
+            return TengwarStr(seq.value[:n])
         if not isinstance(seq, TengwarVector):
-            raise RuntimeError_("take requires a vector or lazy sequence")
+            raise RuntimeError_("take requires a vector, string, or lazy sequence")
         return TengwarVector(seq.elements[:n])
 
     def _builtin_drop(self, args):
@@ -1151,6 +1166,10 @@ class Interpreter:
                     next(gen, None)
                 yield from gen
             return TengwarLazy(make_gen)
+        if isinstance(seq, TengwarStr):
+            return TengwarStr(seq.value[n:])
+        if not isinstance(seq, TengwarVector):
+            raise RuntimeError_("drop requires a vector, string, or lazy sequence")
         return TengwarVector(seq.elements[n:])
 
     def _builtin_take_while(self, args):
@@ -1195,7 +1214,20 @@ class Interpreter:
 
     def _builtin_zip_with(self, args):
         fn, v1, v2 = args[0], args[1], args[2]
-        result = [self._call_function(fn, [a, b]) for a, b in zip(v1.elements, v2.elements)]
+        def _iter(x):
+            if isinstance(x, TengwarLazy):
+                return iter(x)
+            elif isinstance(x, TengwarVector):
+                return iter(x.elements)
+            raise RuntimeError_("zip-with requires vectors or lazy sequences")
+        if isinstance(v1, TengwarLazy) or isinstance(v2, TengwarLazy):
+            interp = self
+            p1, p2 = v1, v2
+            def make_gen():
+                for a, b in zip(_iter(p1), _iter(p2)):
+                    yield interp._call_function(fn, [a, b])
+            return TengwarLazy(make_gen)
+        result = [self._call_function(fn, [a, b]) for a, b in zip(_iter(v1), _iter(v2))]
         return TengwarVector(result)
 
     def _builtin_group_by(self, args):
