@@ -79,6 +79,27 @@
         .ext h3{font-size:.9rem;font-weight:600}.ext .sv{font-family:'JetBrains Mono',monospace;font-size:.75rem}.sv.pos{color:var(--green)}.sv.neg{color:var(--red)}
         @media(max-width:768px){.ex{grid-template-columns:1fr}.exp:first-child{border-right:none;border-bottom:1px solid var(--bdr)}}
 
+        /* MOBILE */
+        .burger{display:none;background:none;border:none;cursor:pointer;padding:.5rem;color:var(--tx)}
+        .burger svg{width:22px;height:22px}
+        @media(max-width:768px){
+            .burger{display:block}
+            nav .lnk{display:none;position:absolute;top:100%;left:0;right:0;flex-direction:column;gap:0;background:rgba(8,8,13,.97);backdrop-filter:blur(20px);border-bottom:1px solid var(--bdr);padding:.5rem 0}
+            nav .lnk.open{display:flex}
+            nav .lnk a{padding:.75rem 2rem;border-bottom:1px solid rgba(255,255,255,.03)}
+            nav .lnk .ghb{margin:.75rem 2rem;text-align:center;justify-content:center}
+            nav .in{padding:0 1rem}
+            .ctn,.ctnw{padding:0 1rem}
+            .hero{padding:8rem 0 4rem}
+            .hst{gap:2rem}
+            .st-n{font-size:2rem}
+            .brow{grid-template-columns:110px 1fr;gap:.5rem}
+            .blbl{font-size:.7rem;padding-right:.5rem}
+            .bbar{height:16px;font-size:.55rem}
+            .btot{gap:1.5rem;padding:1rem}
+            .bt .v{font-size:1.2rem}
+        }
+
         /* REVIEWS */
         .rev{padding:6rem 0;background:var(--bg-s);border-top:1px solid var(--bdr);border-bottom:1px solid var(--bdr)}
         .rev h2{text-align:center;font-size:2.2rem;margin-bottom:.5rem}
@@ -116,7 +137,7 @@
     </style>
 </head>
 <body>
-<nav><div class="in"><div class="logo">TENGWAR</div><div class="lnk"><a href="#benchmark">Benchmarks</a><a href="#gallery">Examples</a><a href="#reviews">Reviews</a><a href="#install">Install</a><a href="https://github.com/galcock/tengwar" class="ghb">★ GitHub</a></div></div></nav>
+<nav><div class="in"><div class="logo">TENGWAR</div><button class="burger" onclick="document.querySelector('.lnk').classList.toggle('open')" aria-label="Menu"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 6h18M3 12h18M3 18h18"/></svg></button><div class="lnk"><a href="#benchmark" onclick="this.parentElement.classList.remove('open')">Benchmarks</a><a href="#gallery" onclick="this.parentElement.classList.remove('open')">Examples</a><a href="#reviews" onclick="this.parentElement.classList.remove('open')">Reviews</a><a href="#install" onclick="this.parentElement.classList.remove('open')">Install</a><a href="https://github.com/galcock/tengwar" class="ghb">★ GitHub</a></div></div></nav>
 
 <section class="hero"><div class="ctn">
     <div class="hero-ey fu">v0.3.1 · The AI-Native Programming Language</div>

@@ -74,6 +74,21 @@ class TengwarVector(TengwarValue):
     def __eq__(self, other): return isinstance(other, TengwarVector) and self.elements == other.elements
 
 
+class TengwarLazy(TengwarValue):
+    """Lazy sequence — generated on demand by take/head/etc."""
+    def __init__(self, gen_fn, init_val):
+        self.gen_fn = gen_fn  # function: val -> next_val
+        self.init_val = init_val
+    def take(self, n, call_fn):
+        result = [self.init_val]
+        val = self.init_val
+        for _ in range(n - 1):
+            val = call_fn(self.gen_fn, [val])
+            result.append(val)
+        return result
+    def __repr__(self): return f'<lazy-seq from {repr(self.init_val)}>'
+
+
 class TengwarClosure(TengwarValue):
     def __init__(self, params: list, body, env: 'Environment', name: str = ""):
         self.params = params
@@ -729,6 +744,8 @@ class Interpreter:
 
     def _builtin_head(self, args):
         vec = args[0]
+        if isinstance(vec, TengwarLazy):
+            return vec.init_val
         if not vec.elements:
             raise RuntimeError_("head of empty vector")
         return vec.elements[0]
@@ -995,8 +1012,10 @@ class Interpreter:
         return TengwarInt(-1)
 
     def _builtin_take(self, args):
-        n, vec = int(self._num_val(args[0])), args[1]
-        return TengwarVector(vec.elements[:n])
+        n, seq = int(self._num_val(args[0])), args[1]
+        if isinstance(seq, TengwarLazy):
+            return TengwarVector(seq.take(n, self._call_function))
+        return TengwarVector(seq.elements[:n])
 
     def _builtin_drop(self, args):
         n, vec = int(self._num_val(args[0])), args[1]
@@ -1095,6 +1114,11 @@ class Interpreter:
         return TengwarVector([val] * n)
 
     def _builtin_iterate(self, args):
+        """(iterate fn init n) → eager vector, (iterate fn init) → lazy sequence"""
+        if len(args) == 2:
+            # Lazy form: return a TengwarLazy that take/head can consume
+            fn, init = args[0], args[1]
+            return TengwarLazy(fn, init)
         fn, init, n = args[0], args[1], int(self._num_val(args[2]))
         result = [init]
         val = init
@@ -1815,9 +1839,9 @@ class Interpreter:
         raise RuntimeError_(f"Unknown node type: {type(node).__name__}")
 
     def _eval_binop(self, op: str, left: TengwarValue, right: TengwarValue) -> TengwarValue:
-        # String concatenation with +
-        if op == '+' and isinstance(left, TengwarStr):
-            return TengwarStr(left.value + self._display(right))
+        # String concatenation with + (both must be strings — no implicit coercion)
+        if op == '+' and isinstance(left, TengwarStr) and isinstance(right, TengwarStr):
+            return TengwarStr(left.value + right.value)
 
         # Numeric operations
         if isinstance(left, (TengwarInt, TengwarFloat)) and isinstance(right, (TengwarInt, TengwarFloat)):
