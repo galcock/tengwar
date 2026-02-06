@@ -120,7 +120,7 @@ KEYWORDS = {
     'do': TokenType.SEQ,
     'par': TokenType.PARALLEL,
     'nil': TokenType.UNIT,
-    'mod': TokenType.MODULE,
+    'module': TokenType.MODULE,
     # Note: let, pipe, throw, catch, try are handled as symbols
     # by the parser since they need custom parse rules
 }
@@ -130,6 +130,8 @@ SINGLE_CHAR = {
     ')': TokenType.RPAREN,
     '{': TokenType.LBRACE,
     '}': TokenType.RBRACE,
+    '[': TokenType.LBRACKET,
+    ']': TokenType.RBRACKET,
     '?': TokenType.COND,
     '~': TokenType.MATCH,
     '+': TokenType.PLUS,

@@ -215,8 +215,9 @@ class TypeAnn(ASTNode):
 
 @dataclass
 class Proof(ASTNode):
-    """(⊢ assertion) - proof obligation"""
+    """(⊢ assertion) or (⊢ assertion message) - proof obligation"""
     assertion: Any = None
+    message: Any = None
     def __post_init__(self):
         self.type = NodeType.PROOF
 

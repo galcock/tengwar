@@ -426,11 +426,14 @@ class Parser:
         return Recurse(name=name, body=body, line=line, col=col)
 
     def parse_proof(self, line: int, col: int) -> Proof:
-        """(⊢ assertion)"""
+        """(⊢ assertion) or (⊢ assertion message)"""
         self.advance()  # consume ⊢
         assertion = self.parse_expr()
+        message = None
+        if self.peek_type() != TokenType.RPAREN:
+            message = self.parse_expr()
         self.expect(TokenType.RPAREN)
-        return Proof(assertion=assertion, line=line, col=col)
+        return Proof(assertion=assertion, message=message, line=line, col=col)
 
     def parse_mutate(self, line: int, col: int) -> Mutate:
         """(μ name value)"""

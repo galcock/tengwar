@@ -241,6 +241,8 @@ class Interpreter:
         # Vector/sequence ops
         env.set('vec', TengwarBuiltin('vec', lambda args: TengwarVector(list(args))))
         env.set('push', TengwarBuiltin('push', self._builtin_push))
+        env.set('cons', TengwarBuiltin('cons', self._builtin_cons))
+        env.set('prepend', TengwarBuiltin('prepend', self._builtin_cons))
         env.set('pop', TengwarBuiltin('pop', self._builtin_pop))
         env.set('get', TengwarBuiltin('get', self._builtin_get))
         env.set('set-at', TengwarBuiltin('set-at', self._builtin_set_at))
@@ -314,6 +316,7 @@ class Interpreter:
         env.set('&', TengwarBuiltin('&', lambda args: self._eval_binop('&', args[0], args[1])))
         env.set('|', TengwarBuiltin('|', lambda args: self._eval_binop('|', args[0], args[1])))
         env.set('!', TengwarBuiltin('!', lambda args: self._eval_unop('!', args[0])))
+        env.set('not', TengwarBuiltin('not', lambda args: self._eval_unop('!', args[0])))
 
         # === DICT / HASHMAP ===
         env.set('dict', TengwarBuiltin('dict', self._builtin_dict))
@@ -583,6 +586,13 @@ class Interpreter:
             raise RuntimeError_("push requires a vector")
         return TengwarVector(vec.elements + [args[1]])
 
+    def _builtin_cons(self, args):
+        """(cons element vector) — prepend element to front"""
+        elem, vec = args[0], args[1]
+        if not isinstance(vec, TengwarVector):
+            raise RuntimeError_("cons requires a vector as second argument")
+        return TengwarVector([elem] + vec.elements)
+
     def _builtin_pop(self, args):
         vec = args[0]
         if not isinstance(vec, TengwarVector):
@@ -695,13 +705,15 @@ class Interpreter:
         return TengwarVector(sorted(vec.elements, key=lambda e: e.value))
 
     def _builtin_flatten(self, args):
-        result = []
-        for e in args[0].elements:
-            if isinstance(e, TengwarVector):
-                result.extend(e.elements)
-            else:
-                result.append(e)
-        return TengwarVector(result)
+        def _deep_flatten(elements):
+            result = []
+            for e in elements:
+                if isinstance(e, TengwarVector):
+                    result.extend(_deep_flatten(e.elements))
+                else:
+                    result.append(e)
+            return result
+        return TengwarVector(_deep_flatten(args[0].elements))
 
     def _builtin_zip(self, args):
         vecs = [a.elements for a in args]
@@ -1092,9 +1104,21 @@ class Interpreter:
         return TengwarVector(result)
 
     def _builtin_juxt(self, args):
-        """(juxt f1 f2 ... val) — apply multiple fns to same value"""
-        fns, val = args[:-1], args[-1]
-        return TengwarVector([self._call_function(fn, [val]) for fn in fns])
+        """(juxt f1 f2 ...) → fn, or ((juxt f1 f2 ...) val) → vector of results"""
+        def _is_tengwar_callable(x):
+            return isinstance(x, (TengwarBuiltin, TengwarClosure))
+        # If last arg is not callable, treat it as the value to apply to
+        if len(args) >= 2 and not _is_tengwar_callable(args[-1]):
+            fns, val = args[:-1], args[-1]
+            return TengwarVector([self._call_function(fn, [val]) for fn in fns])
+        else:
+            # Return a closure that applies all functions to a value
+            fns = list(args)
+            interp = self
+            def juxt_fn(inner_args):
+                val = inner_args[0]
+                return TengwarVector([interp._call_function(fn, [val]) for fn in fns])
+            return TengwarBuiltin('juxt*', juxt_fn)
 
     def _builtin_min_by(self, args):
         fn, vec = args[0], args[1]
@@ -1678,6 +1702,9 @@ class Interpreter:
         if isinstance(node, Proof):
             result = self.eval(node.assertion, env)
             if not self._is_truthy(result):
+                if node.message:
+                    msg = self.eval(node.message, env)
+                    raise ProofError(f"Proof obligation failed: {msg}")
                 raise ProofError(f"Proof obligation failed: {repr(result)}")
             return result
 
