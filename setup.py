@@ -1,7 +1,7 @@
 from setuptools import setup, find_packages
 
 setup(
-    name="tengwar-lang",
+    name="tengwar",
     version="0.3.1",
     description="TENGWAR — The AI-Native Programming Language",
     long_description=open("README.md").read(),

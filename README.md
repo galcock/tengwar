@@ -24,7 +24,7 @@ Tengwar is a functional programming language designed from the ground up for AI 
 ## Install
 
 ```bash
-pip install tengwar-lang
+pip install tengwar
 ```
 
 ## Why Tengwar?
