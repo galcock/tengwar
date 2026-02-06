@@ -1,0 +1,52 @@
+(:= students ⟦
+  ⟨"Alice" 92 "A"⟩  ⟨"Bob" 78 "B"⟩  ⟨"Carol" 95 "A"⟩
+  ⟨"Dave" 61 "D"⟩   ⟨"Eve" 88 "B"⟩  ⟨"Frank" 45 "F"⟩
+  ⟨"Grace" 73 "C"⟩  ⟨"Hank" 84 "B"⟩ ⟨"Iris" 97 "A"⟩
+  ⟨"Jack" 55 "F"⟩
+⟧)
+
+(:= scores (map {_.1} students))
+(:= n (len scores))
+(:= mean (/ (sum scores) n))
+(:= sorted-scores (sort scores (λ x x)))
+(:= min-score (head sorted-scores))
+(:= max-score (get (reverse sorted-scores) 0))
+(:= median (? (= (% n 2) 0)
+  (/ (+ (nth sorted-scores (/ n 2)) (nth sorted-scores (- (/ n 2) 1))) 2)
+  (nth sorted-scores (/ n 2))))
+
+(println "=== Student Performance Report ===")
+(println "Students:" n)
+(println "Mean:" mean)
+(println "Median:" median)
+(println "Min:" min-score)
+(println "Max:" max-score)
+(println "Range:" (- max-score min-score))
+
+(:= passing (filter {>= _.1 70} students))
+(:= failing (filter {< _.1 70} students))
+(:= pass-rate (/ (* (len passing) 100) n))
+
+(println "\n=== Pass/Fail ===")
+(println "Passing:" (len passing) "(" pass-rate "%)")
+(println "Failing:" (len failing))
+(println "Pass names:" (map {_.0} passing))
+(println "Fail names:" (map {_.0} failing))
+
+(:= count-grade (λ g (count {= _.2 g} students)))
+(println "\n=== Grade Distribution ===")
+(println "A:" (count-grade "A"))
+(println "B:" (count-grade "B"))
+(println "C:" (count-grade "C"))
+(println "D:" (count-grade "D"))
+(println "F:" (count-grade "F"))
+
+(:= ranked (reverse (sort students {_.1})))
+(println "\n=== Top 3 ===")
+(println "1." ranked.0.0 ranked.0.1)
+(println "2." ranked.1.0 ranked.1.1)
+(println "3." ranked.2.0 ranked.2.1)
+
+(:= above-mean (filter {> _.1 mean} students))
+(println "\n=== Above Average ===")
+(println "Students above mean:" (map {_.0} above-mean))

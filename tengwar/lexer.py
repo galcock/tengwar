@@ -330,6 +330,11 @@ class Lexer:
 
             # Single-character tokens
             if ch in SINGLE_CHAR:
+                # Special case: _ followed by . should be read as symbol for dot-indexing
+                if ch == '_' and self.pos + 1 < len(self.source) and self.source[self.pos + 1] == '.':
+                    name = self.read_symbol()
+                    self.add_token(TokenType.SYMBOL, name, start_line, start_col)
+                    continue
                 self.advance()
                 self.add_token(SINGLE_CHAR[ch], ch, start_line, start_col)
                 continue

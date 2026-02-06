@@ -236,10 +236,31 @@ class Interpreter:
         env.set('compose', TengwarBuiltin('compose', self._builtin_compose))
         env.set('apply', TengwarBuiltin('apply', self._builtin_apply))
         env.set('identity', TengwarBuiltin('identity', lambda args: args[0]))
+        env.set('sum', TengwarBuiltin('sum', self._builtin_sum))
+        env.set('product', TengwarBuiltin('product', self._builtin_product))
+        env.set('count', TengwarBuiltin('count', self._builtin_count))
+        env.set('any', TengwarBuiltin('any', self._builtin_any))
+        env.set('all', TengwarBuiltin('all', self._builtin_all))
 
         # Error handling
         env.set('err', TengwarBuiltin('err', self._builtin_err))
         env.set('try', TengwarBuiltin('try', self._builtin_try))
+
+        # Operators as first-class functions
+        env.set('+', TengwarBuiltin('+', lambda args: self._eval_binop('+', args[0], args[1])))
+        env.set('-', TengwarBuiltin('-', lambda args: self._eval_binop('-', args[0], args[1]) if len(args) == 2 else self._eval_unop('-', args[0])))
+        env.set('*', TengwarBuiltin('*', lambda args: self._eval_binop('*', args[0], args[1])))
+        env.set('/', TengwarBuiltin('/', lambda args: self._eval_binop('/', args[0], args[1])))
+        env.set('%', TengwarBuiltin('%', lambda args: self._eval_binop('%', args[0], args[1])))
+        env.set('=', TengwarBuiltin('=', lambda args: self._eval_binop('=', args[0], args[1])))
+        env.set('!=', TengwarBuiltin('!=', lambda args: self._eval_binop('!=', args[0], args[1])))
+        env.set('<', TengwarBuiltin('<', lambda args: self._eval_binop('<', args[0], args[1])))
+        env.set('>', TengwarBuiltin('>', lambda args: self._eval_binop('>', args[0], args[1])))
+        env.set('<=', TengwarBuiltin('<=', lambda args: self._eval_binop('<=', args[0], args[1])))
+        env.set('>=', TengwarBuiltin('>=', lambda args: self._eval_binop('>=', args[0], args[1])))
+        env.set('&', TengwarBuiltin('&', lambda args: self._eval_binop('&', args[0], args[1])))
+        env.set('|', TengwarBuiltin('|', lambda args: self._eval_binop('|', args[0], args[1])))
+        env.set('!', TengwarBuiltin('!', lambda args: self._eval_unop('!', args[0])))
 
     # === BUILTIN IMPLEMENTATIONS ===
 
@@ -507,6 +528,44 @@ class Interpreter:
             return self._call_function(f, [self._call_function(g, call_args)])
         return TengwarBuiltin('composed', composed)
 
+    def _builtin_sum(self, args):
+        vec = args[0]
+        if not isinstance(vec, TengwarVector):
+            raise RuntimeError_("sum requires a vector")
+        total = 0
+        use_float = False
+        for e in vec.elements:
+            if isinstance(e, TengwarFloat):
+                use_float = True
+            total += e.value
+        return TengwarFloat(total) if use_float else TengwarInt(total)
+
+    def _builtin_product(self, args):
+        vec = args[0]
+        if not isinstance(vec, TengwarVector):
+            raise RuntimeError_("product requires a vector")
+        total = 1
+        use_float = False
+        for e in vec.elements:
+            if isinstance(e, TengwarFloat):
+                use_float = True
+            total *= e.value
+        return TengwarFloat(total) if use_float else TengwarInt(total)
+
+    def _builtin_count(self, args):
+        fn, vec = args[0], args[1]
+        if not isinstance(vec, TengwarVector):
+            raise RuntimeError_("count requires a vector")
+        return TengwarInt(sum(1 for e in vec.elements if self._is_truthy(self._call_function(fn, [e]))))
+
+    def _builtin_any(self, args):
+        fn, vec = args[0], args[1]
+        return TengwarBool(any(self._is_truthy(self._call_function(fn, [e])) for e in vec.elements))
+
+    def _builtin_all(self, args):
+        fn, vec = args[0], args[1]
+        return TengwarBool(all(self._is_truthy(self._call_function(fn, [e])) for e in vec.elements))
+
     def _builtin_apply(self, args):
         fn, arg_vec = args[0], args[1]
         if isinstance(arg_vec, TengwarVector):
@@ -634,7 +693,28 @@ class Interpreter:
 
         # Identifiers
         if isinstance(node, Symbol):
-            return env.get(node.name)
+            name = node.name
+            # Dot indexing: s.1 → (nth s 1), s.0.name → chained access
+            if '.' in name and not name.startswith('.') and not name.endswith('.'):
+                parts = name.split('.')
+                val = env.get(parts[0])
+                for part in parts[1:]:
+                    if part.isdigit():
+                        idx = int(part)
+                        if isinstance(val, TengwarTuple):
+                            val = val.elements[idx]
+                        elif isinstance(val, TengwarVector):
+                            val = val.elements[idx]
+                        elif isinstance(val, TengwarStr):
+                            val = TengwarStr(val.value[idx])
+                        else:
+                            raise RuntimeError_(f"Cannot index into {type(val).__name__}")
+                    elif isinstance(val, TengwarModule) and part in val.bindings:
+                        val = val.bindings[part]
+                    else:
+                        raise RuntimeError_(f"Cannot access .{part} on {type(val).__name__}")
+                return val
+            return env.get(name)
         if isinstance(node, HashId):
             return env.get(node.hash)
         if isinstance(node, AddrRef):

@@ -80,13 +80,28 @@ class Parser:
             return self.parse_tuple()
         elif tok.type == TokenType.LBRACKET:
             return self.parse_vector()
+        elif tok.type == TokenType.LBRACE:
+            return self.parse_short_lambda()
         elif tok.type == TokenType.UNIT:
             self.advance()
             return UnitLit(line=tok.line, col=tok.col)
         elif tok.type == TokenType.LAMBDA:
             return self.parse_bare_lambda()
+        elif tok.type in self.OPERATOR_TOKENS:
+            # Bare operator as value: + → Symbol("+")
+            self.advance()
+            return Symbol(name=tok.value, line=tok.line, col=tok.col)
         else:
             return self.parse_atom()
+
+    # Operator tokens that can appear as values
+    OPERATOR_TOKENS = {
+        TokenType.PLUS, TokenType.MINUS, TokenType.STAR,
+        TokenType.SLASH, TokenType.PERCENT, TokenType.EQ,
+        TokenType.NEQ, TokenType.LT, TokenType.GT,
+        TokenType.LTE, TokenType.GTE, TokenType.AND,
+        TokenType.OR, TokenType.NOT,
+    }
 
     def parse_atom(self) -> ASTNode:
         """Parse an atomic expression"""
@@ -215,6 +230,61 @@ class Parser:
             params.append(self.parse_atom())
         body = self.parse_expr()
         return Lambda(params=params, body=body, line=tok.line, col=tok.col)
+
+    def parse_short_lambda(self) -> Lambda:
+        """{expr} — short lambda with _ as implicit parameter
+        {< _ 5} becomes (λ _ (< _ 5))
+        {+ _ 1} becomes (λ _ (+ _ 1))
+        {f _}   becomes (λ _ (f _))
+        """
+        tok = self.expect(TokenType.LBRACE)
+        line, col = tok.line, tok.col
+
+        # Parse contents like a list expression: head args...
+        head = self.peek()
+
+        if head.type in (TokenType.PLUS, TokenType.MINUS, TokenType.STAR,
+                         TokenType.SLASH, TokenType.PERCENT, TokenType.EQ,
+                         TokenType.NEQ, TokenType.LT, TokenType.GT,
+                         TokenType.LTE, TokenType.GTE, TokenType.AND,
+                         TokenType.OR):
+            # Operator expression: {+ _ 1} → (+ _ 1)
+            op = self.advance()
+            args = []
+            while self.peek_type() != TokenType.RBRACE:
+                args.append(self.parse_expr())
+            if len(args) == 2:
+                body = BinOp(op=op.value, left=args[0], right=args[1],
+                            line=op.line, col=op.col)
+            elif len(args) == 1:
+                body = UnOp(op=op.value, operand=args[0],
+                           line=op.line, col=op.col)
+            else:
+                raise ParseError(f"Short lambda operator expects 1-2 args, got {len(args)}",
+                               line, col)
+        elif head.type == TokenType.NOT:
+            op = self.advance()
+            operand = self.parse_expr()
+            body = UnOp(op=op.value, operand=operand, line=op.line, col=op.col)
+        else:
+            # Could be a function call {f _ args} or a single expression {_.1}
+            func = self.parse_expr()
+            if self.peek_type() == TokenType.RBRACE:
+                # Single expression: {_.1} → (λ _ _.1)
+                body = func
+            else:
+                # Function call: {f _ args} → (f _ args)
+                args = []
+                while self.peek_type() != TokenType.RBRACE:
+                    args.append(self.parse_expr())
+                body = Apply(func=func, args=args, line=line, col=col)
+
+        self.expect(TokenType.RBRACE)
+
+        # Collect all _ references to determine params
+        # For now, always use single _ param
+        param = Symbol(name='_', line=line, col=col)
+        return Lambda(params=[param], body=body, line=line, col=col)
 
     def parse_cond(self, line: int, col: int) -> Cond:
         """(? condition then else)"""

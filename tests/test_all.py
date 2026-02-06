@@ -164,7 +164,32 @@ test("ascii tuple", "<| 1 2 3 |>", "⟨1 2 3⟩")
 test("ascii vector", "[| 1 2 3 |]", "⟦1 2 3⟧")
 test("ascii proof", "(|- (= 1 1))", "true")
 
-print(f"\n{'='*40}")
+
+print("\nShort Lambdas:")
+test("short lambda filter", "(filter {> _ 3} ⟦1 2 3 4 5⟧)", "⟦4 5⟧")
+test("short lambda map", "(map {+ _ 10} ⟦1 2 3⟧)", "⟦11 12 13⟧")
+test("short lambda field access", '(map {_.1} ⟦⟨"a" 1⟩ ⟨"b" 2⟩⟧)', "⟦1 2⟧")
+test("short lambda comparison", "(filter {>= _ 70} ⟦45 78 92 61⟧)", "⟦78 92⟧")
+
+print("\nBare Operators:")
+test("bare + reduce", "(reduce + 0 ⟦1 2 3 4 5⟧)", "15")
+test("bare * reduce", "(reduce * 1 ⟦1 2 3 4 5⟧)", "120")
+
+print("\nDot Indexing:")
+test("dot tuple", "(>> ⟨10 20 30⟩ → t t.1)", "20")
+test("dot vector", "(>> ⟦10 20 30⟧ → v v.0)", "10")
+test("dot chain", '(>> ⟦⟨"a" 1⟩ ⟨"b" 2⟩⟧ → data data.1.0)', '"b"')
+
+print("\nNew Builtins:")
+test("sum", "(sum ⟦1 2 3 4 5⟧)", "15")
+test("product", "(product ⟦1 2 3 4 5⟧)", "120")
+test("count", "(count {> _ 3} ⟦1 2 3 4 5 6⟧)", "3")
+test("any true", "(any {> _ 10} ⟦1 2 15⟧)", "true")
+test("any false", "(any {> _ 20} ⟦1 2 15⟧)", "false")
+test("all true", "(all {> _ 0} ⟦1 2 3⟧)", "true")
+test("all false", "(all {> _ 2} ⟦1 2 3⟧)", "false")
+
+
 print(f"Results: {passed} passed, {failed} failed, {passed+failed} total")
 if failed > 0:
     sys.exit(1)
