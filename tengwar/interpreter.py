@@ -75,18 +75,12 @@ class TengwarVector(TengwarValue):
 
 
 class TengwarLazy(TengwarValue):
-    """Lazy sequence — generated on demand by take/head/etc."""
-    def __init__(self, gen_fn, init_val):
-        self.gen_fn = gen_fn  # function: val -> next_val
-        self.init_val = init_val
-    def take(self, n, call_fn):
-        result = [self.init_val]
-        val = self.init_val
-        for _ in range(n - 1):
-            val = call_fn(self.gen_fn, [val])
-            result.append(val)
-        return result
-    def __repr__(self): return f'<lazy-seq from {repr(self.init_val)}>'
+    """Lazy sequence — uses a generator factory for composable lazy ops."""
+    def __init__(self, make_gen):
+        self._make_gen = make_gen  # callable that returns a fresh generator
+    def __iter__(self):
+        return self._make_gen()
+    def __repr__(self): return '<lazy-seq>'
 
 
 class TengwarClosure(TengwarValue):
@@ -543,6 +537,8 @@ class Interpreter:
         return TengwarFloat(math.sqrt(args[0].value))
 
     def _builtin_mod(self, args):
+        if args[1].value == 0:
+            raise RuntimeError_("Modulo by zero")
         return TengwarInt(args[0].value % args[1].value)
 
     def _builtin_len(self, args):
@@ -642,15 +638,30 @@ class Interpreter:
         return TengwarVector(vec.elements[start:end])
 
     def _builtin_map(self, args):
-        fn, vec = args[0], args[1]
-        if not isinstance(vec, TengwarVector):
-            raise RuntimeError_("map requires a vector")
-        return TengwarVector([self._call_function(fn, [e]) for e in vec.elements])
+        fn, seq = args[0], args[1]
+        if isinstance(seq, TengwarLazy):
+            interp = self
+            parent = seq._make_gen
+            def make_gen():
+                for val in parent():
+                    yield interp._call_function(fn, [val])
+            return TengwarLazy(make_gen)
+        if not isinstance(seq, TengwarVector):
+            raise RuntimeError_("map requires a vector or lazy sequence")
+        return TengwarVector([self._call_function(fn, [e]) for e in seq.elements])
 
     def _builtin_filter(self, args):
-        fn, vec = args[0], args[1]
+        fn, seq = args[0], args[1]
+        if isinstance(seq, TengwarLazy):
+            interp = self
+            parent = seq._make_gen
+            def make_gen():
+                for val in parent():
+                    if interp._is_truthy(interp._call_function(fn, [val])):
+                        yield val
+            return TengwarLazy(make_gen)
         result = []
-        for e in vec.elements:
+        for e in seq.elements:
             if self._is_truthy(self._call_function(fn, [e])):
                 result.append(e)
         return TengwarVector(result)
@@ -745,13 +756,22 @@ class Interpreter:
     def _builtin_head(self, args):
         vec = args[0]
         if isinstance(vec, TengwarLazy):
-            return vec.init_val
+            for val in vec:
+                return val
+            raise RuntimeError_("head of empty lazy sequence")
         if not vec.elements:
             raise RuntimeError_("head of empty vector")
         return vec.elements[0]
 
     def _builtin_tail(self, args):
         vec = args[0]
+        if isinstance(vec, TengwarLazy):
+            parent = vec._make_gen
+            def make_gen():
+                gen = parent()
+                next(gen, None)  # skip first
+                yield from gen
+            return TengwarLazy(make_gen)
         if not vec.elements:
             raise RuntimeError_("tail of empty vector")
         return TengwarVector(vec.elements[1:])
@@ -764,6 +784,11 @@ class Interpreter:
 
     def _builtin_nth(self, args):
         col, idx = args[0], args[1].value
+        if isinstance(col, TengwarLazy):
+            for i, val in enumerate(col):
+                if i == idx:
+                    return val
+            raise RuntimeError_(f"nth: index {idx} out of range")
         if isinstance(col, TengwarTuple): return col.elements[idx]
         if isinstance(col, TengwarVector): return col.elements[idx]
         raise RuntimeError_(f"Cannot nth into {type(col).__name__}")
@@ -897,8 +922,16 @@ class Interpreter:
     def _builtin_enumerate(self, args):
         """(enumerate vec) = vector of (index, element) tuples"""
         vec = args[0]
+        if isinstance(vec, TengwarLazy):
+            parent = vec._make_gen
+            def make_gen():
+                i = 0
+                for val in parent():
+                    yield TengwarTuple([TengwarInt(i), val])
+                    i += 1
+            return TengwarLazy(make_gen)
         if not isinstance(vec, TengwarVector):
-            raise RuntimeError_("enumerate requires a vector")
+            raise RuntimeError_("enumerate requires a vector or lazy sequence")
         return TengwarVector([
             TengwarTuple([TengwarInt(i), e])
             for i, e in enumerate(vec.elements)
@@ -915,10 +948,25 @@ class Interpreter:
     def _builtin_apply(self, args):
         fn, arg_vec = args[0], args[1]
         if isinstance(arg_vec, TengwarVector):
-            return self._call_function(fn, arg_vec.elements)
-        if isinstance(arg_vec, TengwarTuple):
-            return self._call_function(fn, arg_vec.elements)
-        return self._call_function(fn, [arg_vec])
+            elems = arg_vec.elements
+        elif isinstance(arg_vec, TengwarTuple):
+            elems = arg_vec.elements
+        else:
+            elems = [arg_vec]
+        if not elems:
+            raise RuntimeError_("apply: cannot apply function to empty collection")
+        if len(elems) == 1:
+            try:
+                return self._call_function(fn, elems)
+            except (TypeError, IndexError):
+                raise RuntimeError_("apply: function requires more arguments")
+        if len(elems) == 2:
+            return self._call_function(fn, elems)
+        # >2 args: reduce (Clojure-style variadic apply)
+        acc = self._call_function(fn, [elems[0], elems[1]])
+        for e in elems[2:]:
+            acc = self._call_function(fn, [acc, e])
+        return acc
 
     def _builtin_err(self, args):
         raise RuntimeError_(self._display(args[0]) if args else "error")
@@ -1014,17 +1062,39 @@ class Interpreter:
     def _builtin_take(self, args):
         n, seq = int(self._num_val(args[0])), args[1]
         if isinstance(seq, TengwarLazy):
-            return TengwarVector(seq.take(n, self._call_function))
+            result = []
+            for val in seq:
+                result.append(val)
+                if len(result) >= n:
+                    break
+            return TengwarVector(result)
         return TengwarVector(seq.elements[:n])
 
     def _builtin_drop(self, args):
-        n, vec = int(self._num_val(args[0])), args[1]
-        return TengwarVector(vec.elements[n:])
+        n, seq = int(self._num_val(args[0])), args[1]
+        if isinstance(seq, TengwarLazy):
+            parent = seq._make_gen
+            count = n
+            def make_gen():
+                gen = parent()
+                for _ in range(count):
+                    next(gen, None)
+                yield from gen
+            return TengwarLazy(make_gen)
+        return TengwarVector(seq.elements[n:])
 
     def _builtin_take_while(self, args):
-        fn, vec = args[0], args[1]
+        fn, seq = args[0], args[1]
+        if isinstance(seq, TengwarLazy):
+            result = []
+            for val in seq:
+                if self._is_truthy(self._call_function(fn, [val])):
+                    result.append(val)
+                else:
+                    break
+            return TengwarVector(result)
         result = []
-        for e in vec.elements:
+        for e in seq.elements:
             if self._is_truthy(self._call_function(fn, [e])):
                 result.append(e)
             else:
@@ -1032,10 +1102,21 @@ class Interpreter:
         return TengwarVector(result)
 
     def _builtin_drop_while(self, args):
-        fn, vec = args[0], args[1]
+        fn, seq = args[0], args[1]
+        if isinstance(seq, TengwarLazy):
+            interp = self
+            parent = seq._make_gen
+            def make_gen():
+                dropping = True
+                for val in parent():
+                    if dropping and interp._is_truthy(interp._call_function(fn, [val])):
+                        continue
+                    dropping = False
+                    yield val
+            return TengwarLazy(make_gen)
         dropping = True
         result = []
-        for e in vec.elements:
+        for e in seq.elements:
             if dropping and self._is_truthy(self._call_function(fn, [e])):
                 continue
             dropping = False
@@ -1089,10 +1170,20 @@ class Interpreter:
         return TengwarTuple([TengwarVector(yes), TengwarVector(no)])
 
     def _builtin_scan(self, args):
-        fn, init, vec = args[0], args[1], args[2]
+        fn, init, seq = args[0], args[1], args[2]
+        if isinstance(seq, TengwarLazy):
+            interp = self
+            parent = seq._make_gen
+            def make_gen():
+                acc = init
+                yield acc
+                for val in parent():
+                    acc = interp._call_function(fn, [acc, val])
+                    yield acc
+            return TengwarLazy(make_gen)
         acc = init
         result = [acc]
-        for e in vec.elements:
+        for e in seq.elements:
             acc = self._call_function(fn, [acc, e])
             result.append(acc)
         return TengwarVector(result)
@@ -1116,9 +1207,14 @@ class Interpreter:
     def _builtin_iterate(self, args):
         """(iterate fn init n) → eager vector, (iterate fn init) → lazy sequence"""
         if len(args) == 2:
-            # Lazy form: return a TengwarLazy that take/head can consume
             fn, init = args[0], args[1]
-            return TengwarLazy(fn, init)
+            interp = self
+            def make_gen():
+                val = init
+                while True:
+                    yield val
+                    val = interp._call_function(fn, [val])
+            return TengwarLazy(make_gen)
         fn, init, n = args[0], args[1], int(self._num_val(args[2]))
         result = [init]
         val = init
@@ -1855,7 +1951,9 @@ class Interpreter:
             if op == '/':
                 if rv == 0: raise RuntimeError_("Division by zero")
                 return TengwarFloat(lv / rv) if use_float else TengwarInt(lv // rv)
-            if op == '%': return wrap(lv % rv)
+            if op == '%':
+                if rv == 0: raise RuntimeError_("Modulo by zero")
+                return wrap(lv % rv)
             if op == '=': return TengwarBool(lv == rv)
             if op == '!=': return TengwarBool(lv != rv)
             if op == '<': return TengwarBool(lv < rv)
