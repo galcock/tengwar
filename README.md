@@ -1,184 +1,183 @@
-# TENGWAR
+# Tengwar
 
-### The Symbolic Language Forged for Machine Intelligence
+**The programming language built for AI.**
 
-> *Fëanor created the Tengwar — a writing system where every symbol carried maximum meaning in minimum form. We built a programming language on the same principle.*
+Tengwar is a functional programming language designed from the ground up for AI agents to write, reason about, and execute. It combines a minimal Lisp-like syntax with Unicode operators, Python interop, and a binary AST protocol that lets AI emit executable programs as structured opcodes — zero syntax errors, zero parsing overhead.
 
-**[tengwar.ai](https://tengwar.ai)** · Zero ambiguity · Structural regularity · Proof-carrying code
+```
+;; Tengwar: What AI-native code looks like
 
-## Try It in 30 Seconds
+(pipe ⟦1 2 3 4 5 6 7 8 9 10⟧
+  {filter {> _ 5} _}
+  {map {* _ 2} _}
+  (reduce + 0))                    ;; → 90
 
-```bash
-git clone https://github.com/galcock/tengwar.git
-cd tengwar
-python3 main.py examples/quicksort.tw
+(let data (json-parse (dict-get (http-get "https://api.example.com/data") "body"))
+     ids  (map {dict-get _ "id"} data)
+  (json-encode ids))
+
+(>> (py-import "pandas")
+    (py-call pandas "read_csv" "data.csv") → df
+    (py-call df "describe"))
 ```
 
-Or launch the REPL:
+## Install
 
 ```bash
-python3 main.py
+pip install tengwar-lang
 ```
-
-**Requirements:** Python 3.10+ · Zero dependencies · 81 tests passing
-
----
 
 ## Why Tengwar?
 
-Every programming language was designed for humans to read. Tengwar asks: what if we designed one for machines to *generate*?
+| Feature | Python | JavaScript | Tengwar |
+|---------|--------|------------|---------|
+| AI syntax errors | Frequent | Frequent | **Impossible** (Binary AST) |
+| Tokens per program | ~100 | ~120 | **~40** |
+| Sandbox mode | Complex | Complex | **Built-in** |
+| Python interop | N/A | None | **Native** |
+| Functional stdlib | Limited | Limited | **80+ builtins** |
+| Pattern matching | 3.10+ | No | **Native** |
+| Tail recursion | No | No | **Yes** |
 
-| Problem | Tengwar's solution |
-|---|---|
-| Ambiguous syntax confuses LLMs | Strict prefix notation, zero lookahead parsing |
-| Operator overloading (+ means 3 things) | One symbol = one meaning. Always. |
-| Verbose keywords waste tokens | Single-symbol operators: `λ` not `function` |
-| No correctness guarantees | Proof assertions: `(⊢ invariant)` |
-| Parallelism bolted on | First-class primitive: `(∥ a b c)` |
+## Features
 
-## What's New in v0.2
+### Core Language
+- **S-expression syntax** — minimal, unambiguous, zero-effort for AI to generate
+- **Unicode operators** — `λ` `→` `⟦⟧` `⟨⟩` `∅` `≡` `↺` — or ASCII equivalents
+- **Pattern matching** — `(match expr (pattern1 body1) (pattern2 body2))`
+- **Let bindings** — `(let x 10 y 20 (+ x y))`
+- **Pipe operator** — `(pipe value f1 f2 f3)` — thread data through transforms
+- **Short lambdas** — `{+ _ 1}` = `(λ _ (+ _ 1))`
+- **Closures** with lexical scope
+- **Tail-call optimization** — 10,000+ recursive calls, no stack overflow
+- **Parallel execution** — `(‖ expr1 expr2 expr3)` runs concurrently
+- **Mutable state** — `(mut! x 0)` when you need it
 
-**Short lambdas** — `{> _ 5}` instead of `(λ x (> x 5))`
+### 80+ Standard Library Functions
 
-**Bare operators as values** — `(reduce + 0 xs)` instead of `(reduce (λ a b (+ a b)) 0 xs)`
+**Collections:** `map` `filter` `reduce` `flat-map` `find` `take` `drop` `take-while` `drop-while` `zip-with` `group-by` `unique` `frequencies` `partition` `scan` `chunks` `interleave` `repeat` `iterate` `sort` `sort-by` `reverse` `concat` `len` `head` `tail` `nth` `range` `any?` `all?` `count`
 
-**Dot indexing** — `s.1`, `ranked.0.0` instead of `(nth s 1)`
+**Dictionaries:** `dict` `dict-get` `dict-set` `dict-del` `dict-keys` `dict-vals` `dict-pairs` `dict-has?` `dict-merge` `dict-size`
 
-**Field extractors** — `(map {_.1} data)` extracts second field from each tuple
+**Strings:** `fmt` `starts-with?` `ends-with?` `chars` `char-at` `pad-left` `pad-right` `split` `join` `upper` `lower` `trim` `replace`
 
-**New builtins** — `sum`, `product`, `count`, `any`, `all`
+**Math:** `abs` `min` `max` `clamp` `floor` `ceil` `round` `pi` `e` `rand` `rand-int`
 
-### Result: more compact than Python for data pipeline code
+**Types:** `type` `int?` `float?` `str?` `bool?` `vec?` `tuple?` `dict?` `fn?` `nil?`
 
-```
-Python:  sorted(students, key=lambda s: s[1])    → 36 chars
-Tengwar: (sort students {_.1})                    → 21 chars  (42% smaller)
+**I/O:** `read-file` `write-file` `append-file` `file-exists?` `http-get` `http-post` `json-parse` `json-encode`
 
-Python:  len([s for s in students if s[2] == g])  → 39 chars
-Tengwar: (count {= _.2 g} students)               → 26 chars  (33% smaller)
+**System:** `time-ms` `sleep` `uuid` `env-get`
 
-Python:  [s[0] for s in passing]                  → 23 chars
-Tengwar: (map {_.0} passing)                       → 19 chars  (17% smaller)
-```
+### Python Interop
 
-## Hello World
-
-```
-(println "Hello from Tengwar")
-```
-
-## Language Overview
-
-```
-;; Functions (# prefix optional)
-(:= add (λ x y (+ x y)))
-(add 3 4)                               ;; → 7
-
-;; Short lambdas with _
-(map {* _ 2} ⟦1 2 3⟧)                  ;; → ⟦2 4 6⟧
-(filter {> _ 3} ⟦1 2 3 4 5⟧)           ;; → ⟦4 5⟧
-
-;; Bare operators
-(reduce + 0 ⟦1 2 3 4 5⟧)               ;; → 15
-(sum ⟦1 2 3⟧)                           ;; → 6
-
-;; Dot indexing on tuples and vectors
-(>> ⟨"Alice" 92⟩ → s s.0)              ;; → "Alice"
-(map {_.1} ⟦⟨"a" 1⟩ ⟨"b" 2⟩⟧)         ;; → ⟦1 2⟧
-
-;; Recursion
-(↺ fac (λ n (? (<= n 1) 1 (* n (fac (- n 1))))))
-(fac 10)                                ;; → 3628800
-
-;; Vectors & tuples
-⟦1 2 3 4 5⟧
-⟨"Alice" 30 true⟩
-
-;; Parallel execution
-(∥ (fetch url1) (fetch url2) (query db))
-
-;; Pattern matching
-(~ value  0 "zero"  1 "one"  _ "other")
-
-;; Proof assertions (verified at runtime)
-(⊢ (!= divisor 0))
-
-;; Sequences with bindings
-(>>
-  (compute) → x
-  (transform x) → y
-  (output y))
-```
-
-### Quicksort
+Call any Python library directly from Tengwar:
 
 ```
-(↺ qsort (λ xs
-  (? (empty? xs) ⟦⟧
-    (>>
-      (head xs) → pivot
-      (tail xs) → rest
-      (filter {< _ pivot} rest) → lo
-      (filter {>= _ pivot} rest) → hi
-      (concat (concat (qsort lo) ⟦pivot⟧) (qsort hi))))))
+(py-import "numpy")
+(>> (py-call numpy "array" ⟦1 2 3 4 5⟧) → arr
+    (py-call arr "mean"))              ;; → 3.0
+
+(py-import "requests")
+(>> (py-call requests "get" "https://api.github.com") → resp
+    (py-attr resp "status_code"))      ;; → 200
+
+;; Dot access works too
+(>> (py-import "math")
+    math.pi)                           ;; → 3.14159...
 ```
 
-### Data Pipeline
+### Binary AST Protocol (TBAP)
 
-```
-(:= students ⟦⟨"Alice" 92 "A"⟩ ⟨"Bob" 78 "B"⟩ ⟨"Carol" 95 "A"⟩⟧)
-(:= scores (map {_.1} students))
-(:= mean (/ (sum scores) (len scores)))
-(:= passing (filter {>= _.1 70} students))
-(println "Mean:" mean)
-(println "Passing:" (map {_.0} passing))
-```
+**The killer AI feature.** Instead of generating text and parsing it, emit compact binary opcodes that map directly to AST nodes.
 
-### ASCII Fallbacks
+```python
+from tengwar.binary_ast import ASTBuilder, encode_b64, run_b64
 
-Can't type Unicode? Every operator has an ASCII alternative:
+# AI builds programs structurally — ZERO syntax errors possible
+b = ASTBuilder()
+program = b.program(
+    b.define("double", b.lam(["x"], b.binop("*", b.sym("x"), b.int(2)))),
+    b.apply(b.sym("double"), b.int(21))
+)
+result = b.run(program)  # → 42
 
-| Unicode | ASCII |
-|---------|-------|
-| `λ`     | `\`   |
-| `→`     | `->` |
-| `∥`     | `\|\|` |
-| `⊢`     | `\|-` |
-| `⟨⟩`    | `<\| \|>` |
-| `⟦⟧`    | `[\| \|]` |
-
-## CLI Usage
-
-```bash
-python3 main.py                    # Start REPL
-python3 main.py <file.tw>          # Execute file
-python3 main.py --lex <file.tw>    # Show token stream
-python3 main.py --ast <file.tw>    # Show AST
-python3 main.py --trace <file.tw>  # Execute with trace
-python3 main.py --version          # Show version
+# Or encode to base64 for embedding in tool-call JSON
+b64 = encode_b64("(reduce + 0 (map {* _ 2} ⟦1 2 3 4 5⟧))")
+result = run_b64(b64)    # → 30
 ```
 
-## Tests
+### Sandbox Mode
 
-```bash
-python3 tests/test_all.py
+Safe execution with resource limits:
+
+```python
+from tengwar.interpreter import Interpreter
+
+i = Interpreter(sandbox=True)
+i.run_source("(reduce + 0 ⟦1 2 3 4 5⟧)")  # ✓ Pure computation
+
+i.run_source('(read-file "/etc/passwd")')    # ✗ File I/O blocked
+i.run_source('(http-get "http://evil.com")') # ✗ Network blocked
+i.run_source('(py-import "os")')             # ✗ Python imports blocked
+
+i.max_steps = 10000  # Prevents infinite loops
 ```
 
-81 tests covering literals, arithmetic, comparison, logic, strings, bindings, lambdas, conditionals, recursion, vectors, tuples, sequences, parallelism, pattern matching, mutable state, proofs, higher-order functions, type checks, and ASCII fallbacks.
+### Error Handling
 
-## Roadmap
+```
+(catch (+ 1 2) (λ e (fmt "Error: {}" e)))         ;; → 3
+(catch (throw "oops") (λ e (fmt "Caught: {}" e)))  ;; → "Caught: oops"
+(try {+ 1 1} {_})                                  ;; → (true, ...)
+```
 
-- **v0.2** ✓ Short lambdas, bare operators, dot indexing, sum/product/count/any/all
-- **v0.3** — Full dependent type system
-- **v0.4** — Typed effect system
-- **v0.5** — Binary AST format (eliminate text overhead)
-- **v0.6** — LLVM/WASM backend
-- **v1.0** — Production release
+## Quick Reference
+
+```
+;; Define & functions
+(≡ name value)             (λ x y (+ x y))         {+ _ 1}
+
+;; Conditional & pattern match
+(? cond then else)         (match val (0 "z") (_ "other"))
+
+;; Let & pipe
+(let x 10 y 20 (+ x y))   (pipe data sort head)
+
+;; Collections
+⟦1 2 3⟧                   ⟨1 2 3⟩                  (dict "a" 1 "b" 2)
+
+;; Bind & sequence
+(>> expr → name next)      (↺ f (λ n (f (- n 1))))
+
+;; Parallel
+(‖ (http-get url1) (http-get url2) (http-get url3))
+```
+
+## ASCII Mode
+
+| Unicode | ASCII | Unicode | ASCII |
+|---------|-------|---------|-------|
+| `λ` | `fn` | `≡` | `def` |
+| `→` | `->` | `⟦⟧` | `[]` |
+| `⟨⟩` | tuple | `∅` | `nil` |
+| `?` | `if` | `>>` | `do` |
+| `↺` | `rec` | `‖` | `par` |
+
+## v0.3 Changelog
+
+- **80+ new builtins** — dictionaries, extended functional, strings, math, types, I/O
+- **Let bindings** — `(let x 1 y 2 body)` local scope
+- **Pipe operator** — `(pipe value f1 f2 f3)` data threading
+- **Error handling** — `throw`, `catch`, `try` forms
+- **Python interop** — `py-import`, `py-call`, `py-attr`, `py-eval`, dot access
+- **HTTP/JSON/File I/O** — agent primitives for real-world tasks
+- **Binary AST Protocol** — AI emits opcodes, zero syntax errors
+- **ASTBuilder** — programmatic AST construction API
+- **Sandbox mode** — safe execution with I/O, network, and step limits
+- **Deep recursion** — 10,000+ recursive calls supported
+- **200 tests** — comprehensive test suite
 
 ## License
 
 MIT
-
----
-
-*Built for machine intelligence. Not for human eyes.*

@@ -1,0 +1,72 @@
+;; Student Performance Analyzer
+;; A real data processing pipeline in Tengwar
+
+;; Dataset: ⟨name score grade⟩
+(:= students ⟦
+  ⟨"Alice"   92 "A"⟩
+  ⟨"Bob"     78 "B"⟩
+  ⟨"Carol"   95 "A"⟩
+  ⟨"Dave"    61 "D"⟩
+  ⟨"Eve"     88 "B"⟩
+  ⟨"Frank"   45 "F"⟩
+  ⟨"Grace"   73 "C"⟩
+  ⟨"Hank"    84 "B"⟩
+  ⟨"Iris"    97 "A"⟩
+  ⟨"Jack"    55 "F"⟩
+⟧)
+
+;; Extract all scores
+(:= scores (map (λ #s (nth #s 1)) students))
+
+;; Basic statistics
+(:= n (len scores))
+(:= total (reduce (λ #a #b (+ #a #b)) 0 scores))
+(:= mean (/ total n))
+(:= sorted-scores (sort scores (λ #x #x)))
+(:= min-score (head sorted-scores))
+(:= max-score (get (reverse sorted-scores) 0))
+
+;; Median
+(:= median (? (= (% n 2) 0)
+  (/ (+ (nth sorted-scores (/ n 2)) (nth sorted-scores (- (/ n 2) 1))) 2)
+  (nth sorted-scores (/ n 2))))
+
+(println "=== Student Performance Report ===")
+(println "Students:" n)
+(println "Mean:" mean)
+(println "Median:" median)
+(println "Min:" min-score)
+(println "Max:" max-score)
+(println "Range:" (- max-score min-score))
+
+;; Pass/fail analysis (70+ = pass)
+(:= passing (filter (λ #s (>= (nth #s 1) 70)) students))
+(:= failing (filter (λ #s (< (nth #s 1) 70)) students))
+(:= pass-rate (/ (* (len passing) 100) n))
+
+(println "\n=== Pass/Fail ===")
+(println "Passing:" (len passing) "(" pass-rate "%)")
+(println "Failing:" (len failing))
+(println "Pass names:" (map fst passing))
+(println "Fail names:" (map fst failing))
+
+;; Grade distribution
+(:= count-grade (λ #g (len (filter (λ #s (= (nth #s 2) #g)) students))))
+(println "\n=== Grade Distribution ===")
+(println "A:" (count-grade "A"))
+(println "B:" (count-grade "B"))
+(println "C:" (count-grade "C"))
+(println "D:" (count-grade "D"))
+(println "F:" (count-grade "F"))
+
+;; Top 3 students
+(:= ranked (reverse (sort students (λ #s (nth #s 1)))))
+(println "\n=== Top 3 ===")
+(println "1." (fst (nth ranked 0)) (nth (nth ranked 0) 1))
+(println "2." (fst (nth ranked 1)) (nth (nth ranked 1) 1))
+(println "3." (fst (nth ranked 2)) (nth (nth ranked 2) 1))
+
+;; Students above mean
+(:= above-mean (filter (λ #s (> (nth #s 1) mean)) students))
+(println "\n=== Above Average ===")
+(println "Students above mean:" (map fst above-mean))

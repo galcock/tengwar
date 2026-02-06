@@ -62,6 +62,7 @@ class TokenType(Enum):
     INT = auto()
     FLOAT = auto()
     STRING = auto()
+    TEMPLATE = auto()     # $"...{expr}..." template string
     TRUE = auto()
     FALSE = auto()
 
@@ -90,6 +91,7 @@ class Token:
 # Unicode → ASCII fallback mapping
 UNICODE_MAP = {
     'λ': TokenType.LAMBDA,
+    '≡': TokenType.DEFINE,
     '→': TokenType.ARROW,
     '↺': TokenType.RECURSE,
     'τ': TokenType.TYPE,
@@ -109,6 +111,18 @@ UNICODE_MAP = {
 KEYWORDS = {
     'true': TokenType.TRUE,
     'false': TokenType.FALSE,
+    # ASCII aliases for Unicode operators
+    'fn': TokenType.LAMBDA,
+    'def': TokenType.DEFINE,
+    'if': TokenType.COND,
+    'match': TokenType.MATCH,
+    'rec': TokenType.RECURSE,
+    'do': TokenType.SEQ,
+    'par': TokenType.PARALLEL,
+    'nil': TokenType.UNIT,
+    'mod': TokenType.MODULE,
+    # Note: let, pipe, throw, catch, try are handled as symbols
+    # by the parser since they need custom parse rules
 }
 
 SINGLE_CHAR = {
@@ -377,6 +391,49 @@ class Lexer:
                 if not name:
                     raise LexError("Expected identifier after @", start_line, start_col)
                 self.add_token(TokenType.ADDR_REF, '@' + name, start_line, start_col)
+                continue
+
+            # Template strings: $"Hi {name}! Age: {(+ age 1)}"
+            if ch == '$' and self.pos + 1 < len(self.source) and self.source[self.pos + 1] == '"':
+                self.advance()  # consume $
+                self.advance()  # consume "
+                fmt_parts = []  # literal string parts
+                expr_sources = []  # expression source strings
+                current = []
+                while self.pos < len(self.source) and self.source[self.pos] != '"':
+                    c = self.source[self.pos]
+                    if c == '\\':
+                        self.advance()
+                        escape_map = {'n': '\n', 't': '\t', 'r': '\r', '\\': '\\', '"': '"', '{': '{', '}': '}'}
+                        if self.pos < len(self.source):
+                            current.append(escape_map.get(self.source[self.pos], self.source[self.pos]))
+                            self.advance()
+                    elif c == '{':
+                        # Start of expression
+                        fmt_parts.append(''.join(current))
+                        current = []
+                        self.advance()  # consume {
+                        depth = 1
+                        expr_chars = []
+                        while self.pos < len(self.source) and depth > 0:
+                            ec = self.source[self.pos]
+                            if ec == '{': depth += 1
+                            elif ec == '}': depth -= 1
+                            if depth > 0:
+                                expr_chars.append(ec)
+                            self.advance()
+                        expr_sources.append(''.join(expr_chars))
+                    else:
+                        current.append(c)
+                        self.advance()
+                fmt_parts.append(''.join(current))
+                if self.pos < len(self.source):
+                    self.advance()  # consume closing "
+                # Build format string with {} placeholders
+                fmt_str = '{}' .join(fmt_parts)
+                # Encode as: fmt_str\x00expr1\x00expr2\x00...
+                value = '\x00'.join([fmt_str] + expr_sources)
+                self.add_token(TokenType.TEMPLATE, value, start_line, start_col)
                 continue
 
             # String literals

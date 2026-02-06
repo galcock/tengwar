@@ -52,6 +52,11 @@ class NodeType(Enum):
     IMPORT = auto()
     EXPORT = auto()
     COMMENT = auto()    # ;; machine-readable metadata
+    LET = auto()        # (let bindings body)
+    PIPE = auto()       # (|> val f1 f2 f3)
+    PY_IMPORT = auto()  # (py-import "module")
+    THROW = auto()      # (throw expr)
+    CATCH = auto()      # (catch expr handler)
 
 
 @dataclass
@@ -283,6 +288,50 @@ class Import(ASTNode):
     addr: Any = None
     def __post_init__(self):
         self.type = NodeType.IMPORT
+
+
+@dataclass
+class Let(ASTNode):
+    """(let x 1 y 2 body) - local bindings"""
+    bindings: list = field(default_factory=list)  # [(name, value), ...]
+    body: Any = None
+    def __post_init__(self):
+        self.type = NodeType.LET
+
+
+@dataclass
+class Pipe(ASTNode):
+    """(|> value f1 f2 f3) - pipe value through functions"""
+    value: Any = None
+    funcs: list = field(default_factory=list)
+    def __post_init__(self):
+        self.type = NodeType.PIPE
+
+
+@dataclass
+class Throw(ASTNode):
+    """(throw expr) - throw an error"""
+    expr: Any = None
+    def __post_init__(self):
+        self.type = NodeType.THROW
+
+
+@dataclass
+class Catch(ASTNode):
+    """(catch expr handler) - catch errors"""
+    expr: Any = None
+    handler: Any = None
+    def __post_init__(self):
+        self.type = NodeType.CATCH
+
+
+@dataclass
+class PyImportNode(ASTNode):
+    """(py-import \"module\") - import Python module"""
+    module_name: Any = None
+    alias: str = ""
+    def __post_init__(self):
+        self.type = NodeType.PY_IMPORT
 
 
 @dataclass

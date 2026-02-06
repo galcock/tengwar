@@ -1,0 +1,27 @@
+{
+  "name": "tengwar-lang",
+  "displayName": "Tengwar",
+  "description": "Syntax highlighting for the Tengwar programming language — the AI-native language",
+  "version": "0.3.0",
+  "publisher": "tengwar",
+  "engines": { "vscode": "^1.80.0" },
+  "categories": ["Programming Languages"],
+  "icon": "icon.png",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/nickarino/tengwar-lang"
+  },
+  "contributes": {
+    "languages": [{
+      "id": "tengwar",
+      "aliases": ["Tengwar", "tengwar"],
+      "extensions": [".tw", ".tengwar"],
+      "configuration": "./language-configuration.json"
+    }],
+    "grammars": [{
+      "language": "tengwar",
+      "scopeName": "source.tengwar",
+      "path": "./syntaxes/tengwar.tmLanguage.json"
+    }]
+  }
+}

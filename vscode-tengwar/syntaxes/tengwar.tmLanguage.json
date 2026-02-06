@@ -1,0 +1,80 @@
+{
+  "scopeName": "source.tengwar",
+  "name": "Tengwar",
+  "fileTypes": ["tw", "tengwar"],
+  "patterns": [
+    { "include": "#comment" },
+    { "include": "#string" },
+    { "include": "#number" },
+    { "include": "#boolean" },
+    { "include": "#nil" },
+    { "include": "#unicode-operators" },
+    { "include": "#special-forms" },
+    { "include": "#builtins" },
+    { "include": "#brackets" },
+    { "include": "#operators" },
+    { "include": "#identifier" }
+  ],
+  "repository": {
+    "comment": {
+      "match": ";;.*$",
+      "name": "comment.line.semicolon.tengwar"
+    },
+    "string": {
+      "begin": "\"",
+      "end": "\"",
+      "name": "string.quoted.double.tengwar",
+      "patterns": [
+        { "match": "\\\\.", "name": "constant.character.escape.tengwar" },
+        { "match": "\\{\\}", "name": "constant.other.placeholder.tengwar" }
+      ]
+    },
+    "number": {
+      "match": "\\b-?\\d+(\\.\\d+)?\\b",
+      "name": "constant.numeric.tengwar"
+    },
+    "boolean": {
+      "match": "\\b(true|false)\\b",
+      "name": "constant.language.boolean.tengwar"
+    },
+    "nil": {
+      "match": "(∅|\\bnil\\b)",
+      "name": "constant.language.nil.tengwar"
+    },
+    "unicode-operators": {
+      "match": "[λ≡→⟦⟧⟨⟩↺‖]",
+      "name": "keyword.operator.unicode.tengwar"
+    },
+    "special-forms": {
+      "match": "(?<=\\()\\s*(\\?|if|λ|fn|≡|def|>>|do|→|->|↺|rec|‖|par|match|~|let|pipe|throw|catch|try|cond|defn|for|when|mut!|py-import|module)(?=\\s)",
+      "captures": {
+        "1": { "name": "keyword.control.tengwar" }
+      }
+    },
+    "builtins": {
+      "match": "(?<=\\()\\s*(map|filter|reduce|flat-map|find|index-of|take|drop|take-while|drop-while|zip-with|group-by|unique|frequencies|partition|scan|chunks|interleave|repeat|iterate|sort|sort-by|reverse|concat|len|head|tail|last|nth|range|sum|product|any\\?|all\\?|count|for-each|fst|snd|dict|dict-get|dict-set|dict-del|dict-keys|dict-vals|dict-pairs|dict-has\\?|dict-merge|dict-size|fmt|split|join|upper|lower|trim|replace|starts-with\\?|ends-with\\?|chars|char-at|pad-left|pad-right|abs|min|max|clamp|floor|ceil|round|rand|rand-int|type|int\\?|float\\?|num\\?|str\\?|bool\\?|vec\\?|tuple\\?|dict\\?|fn\\?|nil\\?|py\\?|zero\\?|pos\\?|neg\\?|even\\?|odd\\?|divides\\?|empty\\?|between\\?|json-parse|json-encode|read-file|write-file|append-file|file-exists\\?|http-get|http-post|py-call|py-attr|py-eval|time-ms|sleep|uuid|env-get)(?=\\s)",
+      "captures": {
+        "1": { "name": "support.function.tengwar" }
+      }
+    },
+    "brackets": {
+      "patterns": [
+        { "match": "[()]", "name": "punctuation.paren.tengwar" },
+        { "match": "[\\[\\]]", "name": "punctuation.bracket.tengwar" },
+        { "match": "[{}]", "name": "punctuation.brace.tengwar" },
+        { "match": "[⟦⟧]", "name": "punctuation.bracket.unicode.tengwar" },
+        { "match": "[⟨⟩]", "name": "punctuation.paren.unicode.tengwar" }
+      ]
+    },
+    "operators": {
+      "match": "(?<=\\()\\s*([+\\-*/%=<>!&|]+)",
+      "captures": {
+        "1": { "name": "keyword.operator.tengwar" }
+      }
+    },
+    "identifier": {
+      "match": "[a-zA-Z_][a-zA-Z0-9_\\-?!]*",
+      "name": "variable.other.tengwar"
+    }
+  }
+}

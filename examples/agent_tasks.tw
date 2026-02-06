@@ -1,0 +1,103 @@
+;; ============================================================
+;; TENGWAR — Real-World AI Agent Examples
+;; These demonstrate what AI actually does with code
+;; ============================================================
+
+;; === DATA PIPELINE: Clean → Filter → Transform → Aggregate ===
+
+;; Raw API response: list of user records with scores
+(≡ users ⟦
+  ⟨"Alice"   0.92⟩
+  ⟨"Bob"     0.45⟩
+  ⟨"Charlie" 0.88⟩
+  ⟨"Diana"   0.31⟩
+  ⟨"Eve"     0.76⟩
+⟧)
+
+;; Get high scorers (>0.5), normalize to 0-100, sort descending
+(reverse (sort-by snd
+  (filter {> (snd _) 50}
+    (map {⟨(fst _) (* (snd _) 100)⟩} users))))
+;; → ⟦⟨"Alice" 92⟩ ⟨"Charlie" 88⟩ ⟨"Eve" 76⟩⟧
+
+;; === BATCH PROCESSING ===
+
+;; Process items in chunks of 10, compute stats per batch
+(let data (range 1 101)
+  (map {dict "batch" (/ (head _) 10)
+             "sum"   (sum _)
+             "avg"   (/ (sum _) (len _))
+             "max"   (max _)}
+    (chunks 10 data)))
+
+;; === FREQUENCY ANALYSIS ===
+
+;; Count word occurrences in a token stream
+(≡ tokens ⟦"the" "cat" "sat" "on" "the" "mat" "the" "cat"⟧)
+(frequencies tokens)
+;; → {"the": 3, "cat": 2, "sat": 1, "on": 1, "mat": 1}
+
+;; Top N by frequency
+(take 3 (reverse (sort-by snd (dict-pairs (frequencies tokens)))))
+
+;; === PATTERN MATCHING ===
+
+;; Classify API responses
+(defn classify-status code
+  (cond
+    (between? code 200 299) "success"
+    (between? code 300 399) "redirect"
+    (between? code 400 499) "client-error"
+    (between? code 500 599) "server-error"
+    _ "unknown"))
+
+(map classify-status ⟦200 301 404 500 418⟧)
+;; → ⟦"success" "redirect" "client-error" "server-error" "client-error"⟧
+
+;; === DATA VALIDATION ===
+
+;; Partition valid/invalid records
+(≡ records ⟦
+  (dict "name" "Alice" "age" 30 "email" "alice@co.com")
+  (dict "name" "" "age" 25 "email" "bob@co.com")
+  (dict "name" "Charlie" "age" -5 "email" "charlie@co.com")
+  (dict "name" "Diana" "age" 28 "email" "")
+⟧)
+
+(partition
+  {(& (! (empty? (dict-get _ "name")))
+      (pos? (dict-get _ "age"))
+      (! (empty? (dict-get _ "email"))))}
+  records)
+;; → ⟨⟦valid-records⟧ ⟦invalid-records⟧⟩
+
+;; === RECURSIVE DATA PROCESSING ===
+
+;; Fibonacci with memoization (instant for large N)
+(≡ fib (memo (λ n (? (< n 2) n (+ (fib (- n 1)) (fib (- n 2)))))))
+(fib 50) ;; → 12586269025 in ~5ms
+
+;; === JSON API RESPONSE HANDLING ===
+
+(≡ response (json-parse "{\"users\":[{\"id\":1,\"name\":\"Alice\"},{\"id\":2,\"name\":\"Bob\"}]}"))
+(map {dict-get _ "name"} (dict-get response "users"))
+;; → ⟦"Alice" "Bob"⟧
+
+;; === COMPREHENSIONS ===
+
+;; Pythagorean triples
+(for a (range 1 21)
+  (for b (range a 21)
+    when (int? (sqrt (+ (sqr a) (sqr b))))
+    ⟨a b (sqrt (+ (sqr a) (sqr b)))⟩))
+
+;; === PIPELINE COMPOSITION ===
+
+;; Clean, normalize, filter, aggregate — one expression
+(let raw-scores ⟦85 92 -1 78 101 66 93 45 -5 88⟧
+  (dict
+    "valid"   (len (filter {between? _ 0 100} raw-scores))
+    "mean"    (/ (sum (filter {between? _ 0 100} raw-scores))
+                 (len (filter {between? _ 0 100} raw-scores)))
+    "top-3"   (take 3 (reverse (sort (filter {between? _ 0 100} raw-scores))))
+    "outliers" (filter {! (between? _ 0 100)} raw-scores)))

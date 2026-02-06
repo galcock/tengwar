@@ -5,12 +5,16 @@ Tree-walking evaluator for the TENGWAR AST.
 Supports closures, recursion, pattern matching, mutable state,
 and parallel execution.
 """
+import sys
 import hashlib
 import concurrent.futures
 import json
 from typing import Any, Dict, List, Optional
 from .ast_nodes import *
 from .errors import RuntimeError_, ProofError
+
+# Allow deep recursion for recursive Tengwar programs
+sys.setrecursionlimit(50000)
 
 
 class TengwarValue:
@@ -102,6 +106,35 @@ class TengwarModule(TengwarValue):
     def __repr__(self): return f'(□ {self.name or self.addr})'
 
 
+class TengwarDict(TengwarValue):
+    """Hash map / dictionary"""
+    def __init__(self, data: Dict = None):
+        self.data = data or {}
+    def __repr__(self):
+        pairs = ' '.join(f'{repr(k)} {repr(v)}' for k, v in self.data.items())
+        return f'%{{{pairs}}}'
+    def __eq__(self, other):
+        return isinstance(other, TengwarDict) and self.data == other.data
+
+
+class TengwarPyObject(TengwarValue):
+    """Wrapper for Python objects for interop"""
+    def __init__(self, obj, name: str = ""):
+        self.obj = obj
+        self.name = name or type(obj).__name__
+    def __repr__(self): return f'<py:{self.name}>'
+    def __eq__(self, other):
+        return isinstance(other, TengwarPyObject) and self.obj == other.obj
+
+
+class TailCall:
+    """Sentinel for tail call optimization trampolining"""
+    __slots__ = ('func', 'args')
+    def __init__(self, func, args):
+        self.func = func
+        self.args = args
+
+
 class Environment:
     """Lexically scoped environment with content-addressable store"""
 
@@ -148,10 +181,16 @@ def content_hash(value: str) -> str:
 
 
 class Interpreter:
-    def __init__(self):
+    def __init__(self, sandbox=False):
         self.global_env = Environment()
+        self.trace = False
+        # Sandbox controls
+        self.sandbox_allow_io = not sandbox
+        self.sandbox_allow_net = not sandbox
+        self.sandbox_allow_py = not sandbox
+        self.max_steps = 1000000 if sandbox else 0  # 0 = unlimited
+        self.step_count = 0
         self._setup_stdlib()
-        self.trace = False  # Set to True for debug output
 
     def _setup_stdlib(self):
         """Install standard library functions"""
@@ -209,6 +248,10 @@ class Interpreter:
         env.set('map', TengwarBuiltin('map', self._builtin_map))
         env.set('filter', TengwarBuiltin('filter', self._builtin_filter))
         env.set('reduce', TengwarBuiltin('reduce', self._builtin_reduce))
+        env.set('sum', TengwarBuiltin('sum', self._builtin_sum))
+        env.set('product', TengwarBuiltin('product', self._builtin_product))
+        env.set('count-if', TengwarBuiltin('count-if', self._builtin_count_if))
+        env.set('average', TengwarBuiltin('average', self._builtin_average))
         env.set('range', TengwarBuiltin('range', self._builtin_range))
         env.set('reverse', TengwarBuiltin('reverse', self._builtin_reverse))
         env.set('sort', TengwarBuiltin('sort', self._builtin_sort))
@@ -242,6 +285,16 @@ class Interpreter:
         env.set('any', TengwarBuiltin('any', self._builtin_any))
         env.set('all', TengwarBuiltin('all', self._builtin_all))
 
+        # Combo builtins — token-efficient patterns
+        env.set('sum-by', TengwarBuiltin('sum-by', self._builtin_sum_by))
+        env.set('min-by', TengwarBuiltin('min-by', self._builtin_min_by))
+        env.set('max-by', TengwarBuiltin('max-by', self._builtin_max_by))
+        env.set('filter-map', TengwarBuiltin('filter-map', self._builtin_filter_map))
+        env.set('flat', TengwarBuiltin('flat', self._builtin_flat))
+        env.set('zip', TengwarBuiltin('zip', self._builtin_zip))
+        env.set('enumerate', TengwarBuiltin('enumerate', self._builtin_enumerate))
+        env.set('range-map', TengwarBuiltin('range-map', self._builtin_range_map))
+
         # Error handling
         env.set('err', TengwarBuiltin('err', self._builtin_err))
         env.set('try', TengwarBuiltin('try', self._builtin_try))
@@ -261,6 +314,153 @@ class Interpreter:
         env.set('&', TengwarBuiltin('&', lambda args: self._eval_binop('&', args[0], args[1])))
         env.set('|', TengwarBuiltin('|', lambda args: self._eval_binop('|', args[0], args[1])))
         env.set('!', TengwarBuiltin('!', lambda args: self._eval_unop('!', args[0])))
+
+        # === DICT / HASHMAP ===
+        env.set('dict', TengwarBuiltin('dict', self._builtin_dict))
+        env.set('dict-get', TengwarBuiltin('dict-get', self._builtin_dict_get))
+        env.set('dict-set', TengwarBuiltin('dict-set', self._builtin_dict_set))
+        env.set('dict-del', TengwarBuiltin('dict-del', self._builtin_dict_del))
+        env.set('dict-keys', TengwarBuiltin('dict-keys', self._builtin_dict_keys))
+        env.set('dict-vals', TengwarBuiltin('dict-vals', self._builtin_dict_vals))
+        env.set('dict-pairs', TengwarBuiltin('dict-pairs', self._builtin_dict_pairs))
+        env.set('dict-has?', TengwarBuiltin('dict-has?', self._builtin_dict_has))
+        env.set('dict-merge', TengwarBuiltin('dict-merge', self._builtin_dict_merge))
+        env.set('dict-size', TengwarBuiltin('dict-size', self._builtin_dict_size))
+
+        # === EXTENDED FUNCTIONAL ===
+        env.set('flat-map', TengwarBuiltin('flat-map', self._builtin_flat_map))
+        env.set('find', TengwarBuiltin('find', self._builtin_find))
+        env.set('index-of', TengwarBuiltin('index-of', self._builtin_index_of))
+        env.set('take', TengwarBuiltin('take', self._builtin_take))
+        env.set('drop', TengwarBuiltin('drop', self._builtin_drop))
+        env.set('take-while', TengwarBuiltin('take-while', self._builtin_take_while))
+        env.set('drop-while', TengwarBuiltin('drop-while', self._builtin_drop_while))
+        env.set('zip-with', TengwarBuiltin('zip-with', self._builtin_zip_with))
+        env.set('group-by', TengwarBuiltin('group-by', self._builtin_group_by))
+        env.set('unique', TengwarBuiltin('unique', self._builtin_unique))
+        env.set('frequencies', TengwarBuiltin('frequencies', self._builtin_frequencies))
+        env.set('partition', TengwarBuiltin('partition', self._builtin_partition))
+        env.set('scan', TengwarBuiltin('scan', self._builtin_scan))
+        env.set('chunks', TengwarBuiltin('chunks', self._builtin_chunks))
+        env.set('interleave', TengwarBuiltin('interleave', self._builtin_interleave))
+        env.set('repeat', TengwarBuiltin('repeat', self._builtin_repeat))
+        env.set('iterate', TengwarBuiltin('iterate', self._builtin_iterate))
+        env.set('juxt', TengwarBuiltin('juxt', self._builtin_juxt))
+        env.set('min-by', TengwarBuiltin('min-by', self._builtin_min_by))
+        env.set('max-by', TengwarBuiltin('max-by', self._builtin_max_by))
+        env.set('sort-by', TengwarBuiltin('sort-by', self._builtin_sort_by))
+        env.set('for-each', TengwarBuiltin('for-each', self._builtin_for_each))
+
+        # === STRING EXTENDED ===
+        env.set('fmt', TengwarBuiltin('fmt', self._builtin_fmt))
+        env.set('starts-with?', TengwarBuiltin('starts-with?', self._builtin_starts_with))
+        env.set('ends-with?', TengwarBuiltin('ends-with?', self._builtin_ends_with))
+        env.set('chars', TengwarBuiltin('chars', self._builtin_chars))
+        env.set('char-at', TengwarBuiltin('char-at', self._builtin_char_at))
+        env.set('pad-left', TengwarBuiltin('pad-left', self._builtin_pad_left))
+        env.set('pad-right', TengwarBuiltin('pad-right', self._builtin_pad_right))
+
+        # === MATH EXTENDED ===
+        env.set('floor', TengwarBuiltin('floor', lambda args: TengwarInt(int(self._num_val(args[0]) // 1))))
+        env.set('ceil', TengwarBuiltin('ceil', lambda args: TengwarInt(int(-(-self._num_val(args[0]) // 1)))))
+        env.set('round', TengwarBuiltin('round', lambda args: TengwarInt(round(self._num_val(args[0])))))
+        env.set('abs', TengwarBuiltin('abs', lambda args: type(args[0])(abs(self._num_val(args[0])))))
+        env.set('min', TengwarBuiltin('min', self._builtin_min))
+        env.set('max', TengwarBuiltin('max', self._builtin_max))
+        env.set('clamp', TengwarBuiltin('clamp', self._builtin_clamp))
+        env.set('pi', TengwarFloat(3.141592653589793))
+        env.set('e', TengwarFloat(2.718281828459045))
+        env.set('inf', TengwarFloat(float('inf')))
+        env.set('nan', TengwarFloat(float('nan')))
+
+        # === TYPE CHECKING ===
+        env.set('int?', TengwarBuiltin('int?', lambda args: TengwarBool(isinstance(args[0], TengwarInt))))
+        env.set('float?', TengwarBuiltin('float?', lambda args: TengwarBool(isinstance(args[0], TengwarFloat))))
+        env.set('num?', TengwarBuiltin('num?', lambda args: TengwarBool(isinstance(args[0], (TengwarInt, TengwarFloat)))))
+        env.set('str?', TengwarBuiltin('str?', lambda args: TengwarBool(isinstance(args[0], TengwarStr))))
+        env.set('bool?', TengwarBuiltin('bool?', lambda args: TengwarBool(isinstance(args[0], TengwarBool))))
+        env.set('vec?', TengwarBuiltin('vec?', lambda args: TengwarBool(isinstance(args[0], TengwarVector))))
+        env.set('tuple?', TengwarBuiltin('tuple?', lambda args: TengwarBool(isinstance(args[0], TengwarTuple))))
+        env.set('dict?', TengwarBuiltin('dict?', lambda args: TengwarBool(isinstance(args[0], TengwarDict))))
+        env.set('fn?', TengwarBuiltin('fn?', lambda args: TengwarBool(isinstance(args[0], (TengwarClosure, TengwarBuiltin)))))
+        env.set('nil?', TengwarBuiltin('nil?', lambda args: TengwarBool(isinstance(args[0], TengwarUnit))))
+        env.set('py?', TengwarBuiltin('py?', lambda args: TengwarBool(isinstance(args[0], TengwarPyObject))))
+        env.set('type', TengwarBuiltin('type', self._builtin_type))
+
+        # === NUMERIC PREDICATES ===
+        env.set('zero?', TengwarBuiltin('zero?', lambda args: TengwarBool(self._num_val(args[0]) == 0)))
+        env.set('pos?', TengwarBuiltin('pos?', lambda args: TengwarBool(self._num_val(args[0]) > 0)))
+        env.set('neg?', TengwarBuiltin('neg?', lambda args: TengwarBool(self._num_val(args[0]) < 0)))
+        env.set('even?', TengwarBuiltin('even?', lambda args: TengwarBool(self._num_val(args[0]) % 2 == 0)))
+        env.set('odd?', TengwarBuiltin('odd?', lambda args: TengwarBool(self._num_val(args[0]) % 2 != 0)))
+        env.set('divides?', TengwarBuiltin('divides?', lambda args: TengwarBool(self._num_val(args[0]) % self._num_val(args[1]) == 0)))
+        env.set('between?', TengwarBuiltin('between?', lambda args: TengwarBool(self._num_val(args[1]) <= self._num_val(args[0]) <= self._num_val(args[2]))))
+        env.set('empty?', TengwarBuiltin('empty?', lambda args: TengwarBool(
+            (isinstance(args[0], TengwarVector) and len(args[0].elements) == 0) or
+            (isinstance(args[0], TengwarStr) and args[0].value == "") or
+            (isinstance(args[0], TengwarDict) and len(args[0].entries) == 0)
+        )))
+
+        # === COMPACT MATH (token-efficient) ===
+        env.set('inc', TengwarBuiltin('inc', lambda args: TengwarInt(self._num_val(args[0]) + 1) if isinstance(args[0], TengwarInt) else TengwarFloat(self._num_val(args[0]) + 1)))
+        env.set('dec', TengwarBuiltin('dec', lambda args: TengwarInt(self._num_val(args[0]) - 1) if isinstance(args[0], TengwarInt) else TengwarFloat(self._num_val(args[0]) - 1)))
+        env.set('sqr', TengwarBuiltin('sqr', lambda args: TengwarInt(self._num_val(args[0]) ** 2) if isinstance(args[0], TengwarInt) else TengwarFloat(self._num_val(args[0]) ** 2)))
+        env.set('cube', TengwarBuiltin('cube', lambda args: TengwarInt(self._num_val(args[0]) ** 3) if isinstance(args[0], TengwarInt) else TengwarFloat(self._num_val(args[0]) ** 3)))
+        env.set('pow', TengwarBuiltin('pow', lambda args: TengwarInt(int(self._num_val(args[0]) ** self._num_val(args[1]))) if isinstance(args[0], TengwarInt) and isinstance(args[1], TengwarInt) else TengwarFloat(self._num_val(args[0]) ** self._num_val(args[1]))))
+        env.set('sqrt', TengwarBuiltin('sqrt', lambda args: TengwarFloat(self._num_val(args[0]) ** 0.5)))
+        env.set('double', TengwarBuiltin('double', lambda args: TengwarInt(self._num_val(args[0]) * 2) if isinstance(args[0], TengwarInt) else TengwarFloat(self._num_val(args[0]) * 2)))
+        env.set('half', TengwarBuiltin('half', lambda args: TengwarFloat(self._num_val(args[0]) / 2)))
+        env.set('neg', TengwarBuiltin('neg', lambda args: TengwarInt(-self._num_val(args[0])) if isinstance(args[0], TengwarInt) else TengwarFloat(-self._num_val(args[0]))))
+        env.set('id', TengwarBuiltin('id', lambda args: args[0]))
+
+        # Memoization
+        def _memo(args):
+            fn = args[0]
+            cache = {}
+            def memoized(call_args):
+                # Create hashable key from args
+                key = tuple(self._display(a) for a in call_args)
+                if key not in cache:
+                    cache[key] = self._call_function(fn, call_args)
+                return cache[key]
+            return TengwarBuiltin(f'memo({getattr(fn, "name", "fn")})', memoized)
+        env.set('memo', TengwarBuiltin('memo', _memo))
+
+        # === JSON ===
+        env.set('json-parse', TengwarBuiltin('json-parse', self._builtin_json_parse))
+        env.set('json-encode', TengwarBuiltin('json-encode', self._builtin_json_encode))
+
+        # === FILE I/O ===
+        env.set('read-file', TengwarBuiltin('read-file', self._builtin_read_file))
+        env.set('write-file', TengwarBuiltin('write-file', self._builtin_write_file))
+        env.set('append-file', TengwarBuiltin('append-file', self._builtin_append_file))
+        env.set('file-exists?', TengwarBuiltin('file-exists?', self._builtin_file_exists))
+
+        # === HTTP ===
+        env.set('http-get', TengwarBuiltin('http-get', self._builtin_http_get))
+        env.set('http-post', TengwarBuiltin('http-post', self._builtin_http_post))
+
+        # === PYTHON INTEROP ===
+        env.set('py-call', TengwarBuiltin('py-call', self._builtin_py_call))
+        env.set('py-attr', TengwarBuiltin('py-attr', self._builtin_py_attr))
+        env.set('py-eval', TengwarBuiltin('py-eval', self._builtin_py_eval))
+        env.set('to-py', TengwarBuiltin('to-py', self._builtin_to_py))
+        env.set('to-tw', TengwarBuiltin('to-tw', self._builtin_to_tw))
+
+        # === SYSTEM ===
+        env.set('time-ms', TengwarBuiltin('time-ms', self._builtin_time_ms))
+        env.set('sleep', TengwarBuiltin('sleep', self._builtin_sleep))
+        env.set('env-get', TengwarBuiltin('env-get', self._builtin_env_get))
+        env.set('rand', TengwarBuiltin('rand', self._builtin_rand))
+        env.set('rand-int', TengwarBuiltin('rand-int', self._builtin_rand_int))
+        env.set('uuid', TengwarBuiltin('uuid', self._builtin_uuid))
+        env.set('exit', TengwarBuiltin('exit', lambda args: exit(int(self._num_val(args[0])) if args else 0)))
+
+        # === CONVERSION ===
+        env.set('vec->tuple', TengwarBuiltin('vec->tuple', lambda args: TengwarTuple(args[0].elements) if isinstance(args[0], TengwarVector) else args[0]))
+        env.set('tuple->vec', TengwarBuiltin('tuple->vec', lambda args: TengwarVector(args[0].elements) if isinstance(args[0], TengwarTuple) else args[0]))
+        env.set('dict-to-vec', TengwarBuiltin('dict-to-vec', self._builtin_dict_to_vec))
+        env.set('vec-to-dict', TengwarBuiltin('vec-to-dict', self._builtin_vec_to_dict))
 
     # === BUILTIN IMPLEMENTATIONS ===
 
@@ -437,6 +637,39 @@ class Interpreter:
             acc = self._call_function(fn, [acc, e])
         return acc
 
+    def _builtin_sum(self, args):
+        """(sum vec) — sum all numeric elements"""
+        vec = args[0]
+        total = 0
+        for e in vec.elements:
+            total += self._num_val(e)
+        return TengwarInt(total) if isinstance(total, int) else TengwarFloat(total)
+
+    def _builtin_product(self, args):
+        """(product vec) — multiply all numeric elements"""
+        vec = args[0]
+        total = 1
+        for e in vec.elements:
+            total *= self._num_val(e)
+        return TengwarInt(total) if isinstance(total, int) else TengwarFloat(total)
+
+    def _builtin_count_if(self, args):
+        """(count-if pred vec) — count elements matching predicate"""
+        pred, vec = args[0], args[1]
+        count = 0
+        for e in vec.elements:
+            if self._is_truthy(self._call_function(pred, [e])):
+                count += 1
+        return TengwarInt(count)
+
+    def _builtin_average(self, args):
+        """(average vec) — arithmetic mean"""
+        vec = args[0]
+        if not vec.elements:
+            raise RuntimeError_("Cannot average empty vector")
+        total = sum(self._num_val(e) for e in vec.elements)
+        return TengwarFloat(total / len(vec.elements))
+
     def _builtin_range(self, args):
         start = 0
         step = 1
@@ -566,6 +799,90 @@ class Interpreter:
         fn, vec = args[0], args[1]
         return TengwarBool(all(self._is_truthy(self._call_function(fn, [e])) for e in vec.elements))
 
+    # === COMBO BUILTINS (token-efficient compound operations) ===
+
+    def _builtin_sum_by(self, args):
+        """(sum-by f vec) = (sum (map f vec)) in one call"""
+        fn, vec = args[0], args[1]
+        if not isinstance(vec, TengwarVector):
+            raise RuntimeError_("sum-by requires a vector")
+        total = 0
+        use_float = False
+        for e in vec.elements:
+            r = self._call_function(fn, [e])
+            if isinstance(r, TengwarFloat):
+                use_float = True
+            total += self._num_val(r)
+        return TengwarFloat(total) if use_float else TengwarInt(total)
+
+    def _builtin_min_by(self, args):
+        """(min-by f vec) = minimum of (map f vec)"""
+        fn, vec = args[0], args[1]
+        if not isinstance(vec, TengwarVector) or not vec.elements:
+            raise RuntimeError_("min-by requires a non-empty vector")
+        return min((self._call_function(fn, [e]) for e in vec.elements),
+                   key=lambda x: self._num_val(x))
+
+    def _builtin_max_by(self, args):
+        """(max-by f vec) = maximum of (map f vec)"""
+        fn, vec = args[0], args[1]
+        if not isinstance(vec, TengwarVector) or not vec.elements:
+            raise RuntimeError_("max-by requires a non-empty vector")
+        return max((self._call_function(fn, [e]) for e in vec.elements),
+                   key=lambda x: self._num_val(x))
+
+    def _builtin_filter_map(self, args):
+        """(filter-map pred f vec) = (map f (filter pred vec)) in one pass"""
+        pred, fn, vec = args[0], args[1], args[2]
+        if not isinstance(vec, TengwarVector):
+            raise RuntimeError_("filter-map requires a vector")
+        results = []
+        for e in vec.elements:
+            if self._is_truthy(self._call_function(pred, [e])):
+                results.append(self._call_function(fn, [e]))
+        return TengwarVector(results)
+
+    def _builtin_flat(self, args):
+        """(flat vec) = flatten one level"""
+        vec = args[0]
+        if not isinstance(vec, TengwarVector):
+            raise RuntimeError_("flat requires a vector")
+        result = []
+        for e in vec.elements:
+            if isinstance(e, TengwarVector):
+                result.extend(e.elements)
+            else:
+                result.append(e)
+        return TengwarVector(result)
+
+    def _builtin_zip(self, args):
+        """(zip v1 v2) = vector of tuples"""
+        v1, v2 = args[0], args[1]
+        if not isinstance(v1, TengwarVector) or not isinstance(v2, TengwarVector):
+            raise RuntimeError_("zip requires two vectors")
+        return TengwarVector([
+            TengwarTuple([a, b])
+            for a, b in zip(v1.elements, v2.elements)
+        ])
+
+    def _builtin_enumerate(self, args):
+        """(enumerate vec) = vector of (index, element) tuples"""
+        vec = args[0]
+        if not isinstance(vec, TengwarVector):
+            raise RuntimeError_("enumerate requires a vector")
+        return TengwarVector([
+            TengwarTuple([TengwarInt(i), e])
+            for i, e in enumerate(vec.elements)
+        ])
+
+    def _builtin_range_map(self, args):
+        """(range-map f a b) = (map f (range a b)) in one call"""
+        fn, a, b = args[0], self._num_val(args[1]), self._num_val(args[2])
+        return TengwarVector([
+            self._call_function(fn, [TengwarInt(i)])
+            for i in range(int(a), int(b))
+        ])
+
     def _builtin_apply(self, args):
         fn, arg_vec = args[0], args[1]
         if isinstance(arg_vec, TengwarVector):
@@ -585,6 +902,502 @@ class Interpreter:
         except (RuntimeError_, ProofError) as e:
             return TengwarTuple([TengwarBool(False), TengwarStr(str(e))])
 
+    # === DICT BUILTINS ===
+
+    def _builtin_dict(self, args):
+        """(dict k1 v1 k2 v2 ...) or (dict vec-of-pairs)"""
+        if len(args) == 1 and isinstance(args[0], TengwarVector):
+            d = {}
+            for pair in args[0].elements:
+                if isinstance(pair, (TengwarTuple, TengwarVector)):
+                    d[pair.elements[0]] = pair.elements[1]
+            return TengwarDict(d)
+        d = {}
+        for i in range(0, len(args) - 1, 2):
+            d[args[i]] = args[i + 1]
+        return TengwarDict(d)
+
+    def _builtin_dict_get(self, args):
+        d, k = args[0], args[1]
+        default = args[2] if len(args) > 2 else TengwarUnit()
+        return d.data.get(k, default)
+
+    def _builtin_dict_set(self, args):
+        d, k, v = args[0], args[1], args[2]
+        new_data = dict(d.data)
+        new_data[k] = v
+        return TengwarDict(new_data)
+
+    def _builtin_dict_del(self, args):
+        d, k = args[0], args[1]
+        new_data = dict(d.data)
+        new_data.pop(k, None)
+        return TengwarDict(new_data)
+
+    def _builtin_dict_keys(self, args):
+        return TengwarVector(list(args[0].data.keys()))
+
+    def _builtin_dict_vals(self, args):
+        return TengwarVector(list(args[0].data.values()))
+
+    def _builtin_dict_pairs(self, args):
+        return TengwarVector([TengwarTuple([k, v]) for k, v in args[0].data.items()])
+
+    def _builtin_dict_has(self, args):
+        return TengwarBool(args[1] in args[0].data)
+
+    def _builtin_dict_merge(self, args):
+        result = dict(args[0].data)
+        for a in args[1:]:
+            result.update(a.data)
+        return TengwarDict(result)
+
+    def _builtin_dict_size(self, args):
+        return TengwarInt(len(args[0].data))
+
+    # === EXTENDED FUNCTIONAL ===
+
+    def _builtin_flat_map(self, args):
+        fn, vec = args[0], args[1]
+        result = []
+        for e in vec.elements:
+            mapped = self._call_function(fn, [e])
+            if isinstance(mapped, TengwarVector):
+                result.extend(mapped.elements)
+            else:
+                result.append(mapped)
+        return TengwarVector(result)
+
+    def _builtin_find(self, args):
+        fn, vec = args[0], args[1]
+        for e in vec.elements:
+            if self._is_truthy(self._call_function(fn, [e])):
+                return e
+        return TengwarUnit()
+
+    def _builtin_index_of(self, args):
+        fn, vec = args[0], args[1]
+        for i, e in enumerate(vec.elements):
+            if self._is_truthy(self._call_function(fn, [e])):
+                return TengwarInt(i)
+        return TengwarInt(-1)
+
+    def _builtin_take(self, args):
+        n, vec = int(self._num_val(args[0])), args[1]
+        return TengwarVector(vec.elements[:n])
+
+    def _builtin_drop(self, args):
+        n, vec = int(self._num_val(args[0])), args[1]
+        return TengwarVector(vec.elements[n:])
+
+    def _builtin_take_while(self, args):
+        fn, vec = args[0], args[1]
+        result = []
+        for e in vec.elements:
+            if self._is_truthy(self._call_function(fn, [e])):
+                result.append(e)
+            else:
+                break
+        return TengwarVector(result)
+
+    def _builtin_drop_while(self, args):
+        fn, vec = args[0], args[1]
+        dropping = True
+        result = []
+        for e in vec.elements:
+            if dropping and self._is_truthy(self._call_function(fn, [e])):
+                continue
+            dropping = False
+            result.append(e)
+        return TengwarVector(result)
+
+    def _builtin_zip_with(self, args):
+        fn, v1, v2 = args[0], args[1], args[2]
+        result = [self._call_function(fn, [a, b]) for a, b in zip(v1.elements, v2.elements)]
+        return TengwarVector(result)
+
+    def _builtin_group_by(self, args):
+        fn, vec = args[0], args[1]
+        groups = {}
+        order = []
+        for e in vec.elements:
+            key = self._call_function(fn, [e])
+            key_r = repr(key)
+            if key_r not in groups:
+                groups[key_r] = (key, [])
+                order.append(key_r)
+            groups[key_r][1].append(e)
+        return TengwarDict({groups[k][0]: TengwarVector(groups[k][1]) for k in order})
+
+    def _builtin_unique(self, args):
+        seen = []
+        result = []
+        for e in args[0].elements:
+            if e not in seen:
+                seen.append(e)
+                result.append(e)
+        return TengwarVector(result)
+
+    def _builtin_frequencies(self, args):
+        counts = {}
+        for e in args[0].elements:
+            r = repr(e)
+            if r not in counts:
+                counts[r] = (e, 0)
+            counts[r] = (e, counts[r][1] + 1)
+        return TengwarDict({e: TengwarInt(c) for _, (e, c) in counts.items()})
+
+    def _builtin_partition(self, args):
+        fn, vec = args[0], args[1]
+        yes, no = [], []
+        for e in vec.elements:
+            if self._is_truthy(self._call_function(fn, [e])):
+                yes.append(e)
+            else:
+                no.append(e)
+        return TengwarTuple([TengwarVector(yes), TengwarVector(no)])
+
+    def _builtin_scan(self, args):
+        fn, init, vec = args[0], args[1], args[2]
+        acc = init
+        result = [acc]
+        for e in vec.elements:
+            acc = self._call_function(fn, [acc, e])
+            result.append(acc)
+        return TengwarVector(result)
+
+    def _builtin_chunks(self, args):
+        n, vec = int(self._num_val(args[0])), args[1]
+        els = vec.elements
+        return TengwarVector([TengwarVector(els[i:i+n]) for i in range(0, len(els), n)])
+
+    def _builtin_interleave(self, args):
+        vecs = [a.elements for a in args]
+        result = []
+        for items in zip(*vecs):
+            result.extend(items)
+        return TengwarVector(result)
+
+    def _builtin_repeat(self, args):
+        n, val = int(self._num_val(args[0])), args[1]
+        return TengwarVector([val] * n)
+
+    def _builtin_iterate(self, args):
+        fn, init, n = args[0], args[1], int(self._num_val(args[2]))
+        result = [init]
+        val = init
+        for _ in range(n - 1):
+            val = self._call_function(fn, [val])
+            result.append(val)
+        return TengwarVector(result)
+
+    def _builtin_juxt(self, args):
+        """(juxt f1 f2 ... val) — apply multiple fns to same value"""
+        fns, val = args[:-1], args[-1]
+        return TengwarVector([self._call_function(fn, [val]) for fn in fns])
+
+    def _builtin_min_by(self, args):
+        fn, vec = args[0], args[1]
+        return min(vec.elements, key=lambda e: self._num_val(self._call_function(fn, [e])))
+
+    def _builtin_max_by(self, args):
+        fn, vec = args[0], args[1]
+        return max(vec.elements, key=lambda e: self._num_val(self._call_function(fn, [e])))
+
+    def _builtin_sort_by(self, args):
+        fn, vec = args[0], args[1]
+        return TengwarVector(sorted(vec.elements, key=lambda e: self._num_val(self._call_function(fn, [e]))))
+
+    def _builtin_for_each(self, args):
+        fn, vec = args[0], args[1]
+        for e in vec.elements:
+            self._call_function(fn, [e])
+        return TengwarUnit()
+
+    # === STRING EXTENDED ===
+
+    def _builtin_fmt(self, args):
+        """(fmt template arg1 arg2...) — {} placeholders"""
+        template = args[0].value
+        vals = [self._display(a) for a in args[1:]]
+        try:
+            return TengwarStr(template.format(*vals))
+        except (IndexError, KeyError):
+            return TengwarStr(template)
+
+    def _builtin_starts_with(self, args):
+        return TengwarBool(args[0].value.startswith(args[1].value))
+
+    def _builtin_ends_with(self, args):
+        return TengwarBool(args[0].value.endswith(args[1].value))
+
+    def _builtin_chars(self, args):
+        return TengwarVector([TengwarStr(c) for c in args[0].value])
+
+    def _builtin_char_at(self, args):
+        return TengwarStr(args[0].value[int(self._num_val(args[1]))])
+
+    def _builtin_pad_left(self, args):
+        s, n = args[0].value, int(self._num_val(args[1]))
+        ch = args[2].value if len(args) > 2 else ' '
+        return TengwarStr(s.rjust(n, ch[0]))
+
+    def _builtin_pad_right(self, args):
+        s, n = args[0].value, int(self._num_val(args[1]))
+        ch = args[2].value if len(args) > 2 else ' '
+        return TengwarStr(s.ljust(n, ch[0]))
+
+    # === MATH EXTENDED ===
+
+    def _builtin_min(self, args):
+        if len(args) == 1 and isinstance(args[0], TengwarVector):
+            return min(args[0].elements, key=lambda e: self._num_val(e))
+        return min(args, key=lambda e: self._num_val(e))
+
+    def _builtin_max(self, args):
+        if len(args) == 1 and isinstance(args[0], TengwarVector):
+            return max(args[0].elements, key=lambda e: self._num_val(e))
+        return max(args, key=lambda e: self._num_val(e))
+
+    def _builtin_clamp(self, args):
+        val, lo, hi = self._num_val(args[0]), self._num_val(args[1]), self._num_val(args[2])
+        result = max(lo, min(val, hi))
+        return TengwarFloat(result) if isinstance(args[0], TengwarFloat) else TengwarInt(int(result))
+
+    # === TYPE ===
+
+    def _builtin_type(self, args):
+        v = args[0]
+        type_names = {
+            TengwarInt: "int", TengwarFloat: "float", TengwarStr: "str",
+            TengwarBool: "bool", TengwarUnit: "nil", TengwarVector: "vec",
+            TengwarTuple: "tuple", TengwarDict: "dict", TengwarClosure: "fn",
+            TengwarBuiltin: "builtin", TengwarModule: "module",
+            TengwarMutableCell: "mut", TengwarPyObject: "py-object"
+        }
+        return TengwarStr(type_names.get(type(v), "unknown"))
+
+    def _builtin_memo(self, args):
+        """Memoize a function: (memo fn) → memoized fn"""
+        func = args[0]
+        cache = {}
+        def memoized(call_args):
+            key = tuple(repr(a) for a in call_args)
+            if key not in cache:
+                cache[key] = self._call_function(func, call_args)
+            return cache[key]
+        return TengwarBuiltin(f'memo<{getattr(func, "name", "fn")}>', memoized)
+
+    # === JSON ===
+
+    def _builtin_json_parse(self, args):
+        return self._py_to_tw(json.loads(args[0].value))
+
+    def _builtin_json_encode(self, args):
+        return TengwarStr(json.dumps(self._tw_to_py(args[0])))
+
+    # === FILE I/O ===
+
+    def _builtin_read_file(self, args):
+        if not self.sandbox_allow_io:
+            raise RuntimeError_("File I/O disabled in sandbox mode")
+        try:
+            with open(args[0].value, 'r') as f:
+                return TengwarStr(f.read())
+        except Exception as e:
+            raise RuntimeError_(f"read-file: {e}")
+
+    def _builtin_write_file(self, args):
+        if not self.sandbox_allow_io:
+            raise RuntimeError_("File I/O disabled in sandbox mode")
+        try:
+            with open(args[0].value, 'w') as f:
+                f.write(self._display(args[1]))
+            return TengwarBool(True)
+        except Exception as e:
+            raise RuntimeError_(f"write-file: {e}")
+
+    def _builtin_append_file(self, args):
+        if not self.sandbox_allow_io:
+            raise RuntimeError_("File I/O disabled in sandbox mode")
+        try:
+            with open(args[0].value, 'a') as f:
+                f.write(self._display(args[1]))
+            return TengwarBool(True)
+        except Exception as e:
+            raise RuntimeError_(f"append-file: {e}")
+
+    def _builtin_file_exists(self, args):
+        import os
+        return TengwarBool(os.path.exists(args[0].value))
+
+    # === HTTP ===
+
+    def _builtin_http_get(self, args):
+        if not self.sandbox_allow_net:
+            raise RuntimeError_("Network access disabled in sandbox mode")
+        try:
+            import urllib.request
+            url = args[0].value
+            headers = {}
+            if len(args) > 1 and isinstance(args[1], TengwarDict):
+                headers = {self._display(k): self._display(v) for k, v in args[1].data.items()}
+            req = urllib.request.Request(url, headers=headers)
+            with urllib.request.urlopen(req, timeout=30) as resp:
+                body = resp.read().decode('utf-8')
+                return TengwarDict({
+                    TengwarStr("status"): TengwarInt(resp.status),
+                    TengwarStr("body"): TengwarStr(body),
+                    TengwarStr("headers"): TengwarDict({
+                        TengwarStr(k): TengwarStr(v) for k, v in resp.headers.items()
+                    })
+                })
+        except Exception as e:
+            raise RuntimeError_(f"http-get: {e}")
+
+    def _builtin_http_post(self, args):
+        if not self.sandbox_allow_net:
+            raise RuntimeError_("Network access disabled in sandbox mode")
+        try:
+            import urllib.request
+            url = args[0].value
+            body = self._display(args[1]) if len(args) > 1 else ""
+            headers = {"Content-Type": "application/json"}
+            if len(args) > 2 and isinstance(args[2], TengwarDict):
+                headers.update({self._display(k): self._display(v) for k, v in args[2].data.items()})
+            data = body.encode('utf-8')
+            req = urllib.request.Request(url, data=data, headers=headers, method='POST')
+            with urllib.request.urlopen(req, timeout=30) as resp:
+                resp_body = resp.read().decode('utf-8')
+                return TengwarDict({
+                    TengwarStr("status"): TengwarInt(resp.status),
+                    TengwarStr("body"): TengwarStr(resp_body),
+                })
+        except Exception as e:
+            raise RuntimeError_(f"http-post: {e}")
+
+    # === PYTHON INTEROP ===
+
+    def _builtin_py_call(self, args):
+        """(py-call obj method_name arg1 arg2...) or (py-call fn arg1 arg2...)"""
+        if not self.sandbox_allow_py:
+            raise RuntimeError_("Python interop disabled in sandbox mode")
+        obj = args[0]
+        if isinstance(obj, TengwarPyObject) and len(args) >= 2 and isinstance(args[1], TengwarStr):
+            method = getattr(obj.obj, args[1].value)
+            py_args = [self._tw_to_py(a) for a in args[2:]]
+            result = method(*py_args)
+            return self._py_to_tw(result)
+        elif isinstance(obj, TengwarPyObject) and callable(obj.obj):
+            py_args = [self._tw_to_py(a) for a in args[1:]]
+            result = obj.obj(*py_args)
+            return self._py_to_tw(result)
+        raise RuntimeError_(f"py-call: expected py-object, got {type(obj).__name__}")
+
+    def _builtin_py_attr(self, args):
+        """(py-attr obj attr_name)"""
+        obj, attr = args[0], args[1].value
+        if isinstance(obj, TengwarPyObject):
+            val = getattr(obj.obj, attr)
+            return self._py_to_tw(val)
+        raise RuntimeError_(f"py-attr: expected py-object, got {type(obj).__name__}")
+
+    def _builtin_py_eval(self, args):
+        """(py-eval \"python_expression\")"""
+        if not self.sandbox_allow_py:
+            raise RuntimeError_("Python eval disabled in sandbox mode")
+        result = eval(args[0].value)
+        return self._py_to_tw(result)
+
+    def _builtin_to_py(self, args):
+        """(->py tengwar_value) — convert to Python object"""
+        return TengwarPyObject(self._tw_to_py(args[0]))
+
+    def _builtin_to_tw(self, args):
+        """(->tw py_object) — convert to Tengwar value"""
+        if isinstance(args[0], TengwarPyObject):
+            return self._py_to_tw(args[0].obj)
+        return args[0]
+
+    # === SYSTEM ===
+
+    def _builtin_time_ms(self, args):
+        import time
+        return TengwarInt(int(time.time() * 1000))
+
+    def _builtin_sleep(self, args):
+        import time
+        time.sleep(self._num_val(args[0]) / 1000)
+        return TengwarUnit()
+
+    def _builtin_env_get(self, args):
+        import os
+        val = os.environ.get(args[0].value, "")
+        return TengwarStr(val) if val else TengwarUnit()
+
+    def _builtin_rand(self, args):
+        import random
+        return TengwarFloat(random.random())
+
+    def _builtin_rand_int(self, args):
+        import random
+        lo = int(self._num_val(args[0]))
+        hi = int(self._num_val(args[1]))
+        return TengwarInt(random.randint(lo, hi))
+
+    def _builtin_uuid(self, args):
+        import uuid
+        return TengwarStr(str(uuid.uuid4()))
+
+    # === CONVERSION HELPERS ===
+
+    def _builtin_dict_to_vec(self, args):
+        d = args[0]
+        return TengwarVector([TengwarTuple([k, v]) for k, v in d.data.items()])
+
+    def _builtin_vec_to_dict(self, args):
+        vec = args[0]
+        d = {}
+        for pair in vec.elements:
+            if isinstance(pair, (TengwarTuple, TengwarVector)) and len(pair.elements) >= 2:
+                d[pair.elements[0]] = pair.elements[1]
+        return TengwarDict(d)
+
+    # === PY <-> TW CONVERSION ===
+
+    def _tw_to_py(self, val):
+        """Convert Tengwar value to Python value"""
+        if isinstance(val, TengwarInt): return val.value
+        if isinstance(val, TengwarFloat): return val.value
+        if isinstance(val, TengwarStr): return val.value
+        if isinstance(val, TengwarBool): return val.value
+        if isinstance(val, TengwarUnit): return None
+        if isinstance(val, TengwarVector): return [self._tw_to_py(e) for e in val.elements]
+        if isinstance(val, TengwarTuple): return tuple(self._tw_to_py(e) for e in val.elements)
+        if isinstance(val, TengwarDict): return {self._tw_to_py(k): self._tw_to_py(v) for k, v in val.data.items()}
+        if isinstance(val, TengwarPyObject): return val.obj
+        return val
+
+    def _py_to_tw(self, val):
+        """Convert Python value to Tengwar value"""
+        if val is None: return TengwarUnit()
+        if isinstance(val, bool): return TengwarBool(val)
+        if isinstance(val, int): return TengwarInt(val)
+        if isinstance(val, float): return TengwarFloat(val)
+        if isinstance(val, str): return TengwarStr(val)
+        if isinstance(val, list): return TengwarVector([self._py_to_tw(e) for e in val])
+        if isinstance(val, tuple): return TengwarTuple([self._py_to_tw(e) for e in val])
+        if isinstance(val, dict): return TengwarDict({self._py_to_tw(k): self._py_to_tw(v) for k, v in val.items()})
+        if isinstance(val, set): return TengwarVector([self._py_to_tw(e) for e in val])
+        # Wrap anything else as py-object
+        return TengwarPyObject(val)
+
+    def _num_val(self, v):
+        """Extract numeric value from Tengwar value"""
+        if isinstance(v, TengwarInt): return v.value
+        if isinstance(v, TengwarFloat): return v.value
+        raise RuntimeError_(f"Expected number, got {type(v).__name__}")
+
     # === HELPERS ===
 
     def _expect_tuple(self, v):
@@ -602,21 +1415,45 @@ class Interpreter:
         if isinstance(v, TengwarInt): return v.value != 0
         if isinstance(v, TengwarStr): return len(v.value) > 0
         if isinstance(v, TengwarVector): return len(v.elements) > 0
+        if isinstance(v, TengwarDict): return len(v.data) > 0
+        if isinstance(v, TengwarPyObject): return bool(v.obj)
         return True
 
     def _call_function(self, fn: TengwarValue, args: list) -> TengwarValue:
-        if isinstance(fn, TengwarBuiltin):
-            return fn.func(args)
-        if isinstance(fn, TengwarClosure):
-            child_env = fn.env.child()
-            for param, arg in zip(fn.params, args):
-                child_env.set(param, arg)
-            # Support partial application
-            if len(args) < len(fn.params):
-                remaining = fn.params[len(args):]
-                return TengwarClosure(remaining, fn.body, child_env, fn.name)
-            return self.eval(fn.body, child_env)
-        raise RuntimeError_(f"Cannot call {type(fn).__name__}")
+        # Trampoline loop for TCO
+        while True:
+            if isinstance(fn, TengwarBuiltin):
+                return fn.func(args)
+            if isinstance(fn, TengwarPyObject) and callable(fn.obj):
+                py_args = [self._tw_to_py(a) for a in args]
+                return self._py_to_tw(fn.obj(*py_args))
+            # Handle CompiledClosure from VM
+            try:
+                from .vm import CompiledClosure, VM
+                if isinstance(fn, CompiledClosure):
+                    child_env = Environment(parent=fn.env)
+                    for param, arg in zip(fn.code_obj.params, args):
+                        child_env.set(param, arg)
+                    vm = VM(self)
+                    return vm.execute(fn.code_obj, child_env)
+            except ImportError:
+                pass
+            if isinstance(fn, TengwarClosure):
+                child_env = fn.env.child()
+                for param, arg in zip(fn.params, args):
+                    child_env.set(param, arg)
+                # Support partial application
+                if len(args) < len(fn.params):
+                    remaining = fn.params[len(args):]
+                    return TengwarClosure(remaining, fn.body, child_env, fn.name)
+                # TCO: if body is a tail call, trampoline instead of recursing
+                result = self.eval(fn.body, child_env)
+                if isinstance(result, TailCall):
+                    fn = result.func
+                    args = result.args
+                    continue
+                return result
+            raise RuntimeError_(f"Cannot call {type(fn).__name__}")
 
     def _get_identifier_name(self, node: ASTNode) -> str:
         if isinstance(node, Symbol): return node.name
@@ -679,6 +1516,12 @@ class Interpreter:
         if self.trace:
             print(f"  EVAL: {type(node).__name__}")
 
+        # Sandbox step limit
+        if self.max_steps > 0:
+            self.step_count += 1
+            if self.step_count > self.max_steps:
+                raise RuntimeError_("Execution step limit exceeded (sandbox)")
+
         # Literals
         if isinstance(node, IntLit):
             return TengwarInt(node.value)
@@ -711,6 +1554,18 @@ class Interpreter:
                             raise RuntimeError_(f"Cannot index into {type(val).__name__}")
                     elif isinstance(val, TengwarModule) and part in val.bindings:
                         val = val.bindings[part]
+                    elif isinstance(val, TengwarDict):
+                        key = TengwarStr(part)
+                        if key in val.data:
+                            val = val.data[key]
+                        else:
+                            raise RuntimeError_(f"Dict has no key '{part}'")
+                    elif isinstance(val, TengwarPyObject):
+                        attr = getattr(val.obj, part, None)
+                        if attr is not None:
+                            val = self._py_to_tw(attr) if not callable(attr) else TengwarPyObject(attr, f"{val.name}.{part}")
+                        else:
+                            raise RuntimeError_(f"Python object has no attribute '{part}'")
                     else:
                         raise RuntimeError_(f"Cannot access .{part} on {type(val).__name__}")
                 return val
@@ -754,6 +1609,10 @@ class Interpreter:
         if isinstance(node, Define):
             name = self._get_identifier_name(node.name)
             value = self.eval(node.value, env)
+            # If defining a function, make it self-recursive
+            if isinstance(value, TengwarClosure):
+                value.name = name
+                value.env.set(name, value)
             env.set(name, value)
             # Also compute content address
             addr = '@' + content_hash(name)
@@ -829,6 +1688,63 @@ class Interpreter:
             cell = TengwarMutableCell(value)
             env.set(name, cell)
             return cell
+
+        # Let — local bindings
+        if isinstance(node, Let):
+            child_env = env.child()
+            for name_node, val_node in node.bindings:
+                name = self._get_identifier_name(name_node)
+                val = self.eval(val_node, child_env)
+                child_env.set(name, val)
+            return self.eval(node.body, child_env)
+
+        # Pipe — thread value through functions (Clojure-style ->>)
+        # (pipe val f1 (f2 arg) {short-lambda})
+        #   - Symbol/lambda: called with val as sole arg
+        #   - Apply node: val is appended as last argument
+        if isinstance(node, Pipe):
+            val = self.eval(node.value, env)
+            for fn_node in node.funcs:
+                if isinstance(fn_node, Apply):
+                    # Thread: (reduce + 0) with piped val → (reduce + 0 val)
+                    fn = self.eval(fn_node.func, env)
+                    args = [self.eval(a, env) for a in fn_node.args]
+                    args.append(val)
+                    val = self._call_function(fn, args)
+                else:
+                    fn = self.eval(fn_node, env)
+                    val = self._call_function(fn, [val])
+            return val
+
+        # Throw
+        if isinstance(node, Throw):
+            val = self.eval(node.expr, env)
+            raise RuntimeError_(self._display(val))
+
+        # Catch — (catch expr handler)
+        if isinstance(node, Catch):
+            try:
+                return self.eval(node.expr, env)
+            except (RuntimeError_, ProofError) as e:
+                handler = self.eval(node.handler, env)
+                return self._call_function(handler, [TengwarStr(str(e))])
+
+        # Python import
+        if isinstance(node, PyImportNode):
+            if not self.sandbox_allow_py:
+                raise RuntimeError_("Python imports disabled in sandbox mode")
+            mod_name = self.eval(node.module_name, env)
+            if isinstance(mod_name, TengwarStr):
+                import importlib
+                try:
+                    py_mod = importlib.import_module(mod_name.value)
+                    tw_mod = TengwarPyObject(py_mod, mod_name.value)
+                    alias = node.alias or mod_name.value.split('.')[-1]
+                    env.set(alias, tw_mod)
+                    return tw_mod
+                except ImportError as e:
+                    raise RuntimeError_(f"py-import: {e}")
+            raise RuntimeError_("py-import requires string module name")
 
         # Tuple
         if isinstance(node, Tuple):

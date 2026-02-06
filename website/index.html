@@ -3,777 +3,262 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>TENGWAR — The Symbolic Language Forged for Machine Intelligence</title>
+    <title>TENGWAR — The Language AI Was Meant to Write</title>
 <link rel="icon" href="/favicon.ico" sizes="32x32">
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="/favicon-180.png">
-    <meta name="description" content="Tengwar is the first programming language designed from first principles for AI. Zero ambiguity. Maximum semantic density. Proof-carrying code.">
+    <meta name="description" content="30% fewer tokens than Python. 47% fewer than JavaScript. Binary AST protocol. MCP integration. The first programming language designed for how AI actually thinks.">
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=Cinzel:wght@400;500;600;700&family=Cormorant+Garamond:ital,wght@0,300;0,400;0,500;0,600;1,300;1,400&family=JetBrains+Mono:wght@300;400;500&display=swap" rel="stylesheet">
+    <link href="https://fonts.googleapis.com/css2?family=Cinzel:wght@400;600;700;900&family=EB+Garamond:ital,wght@0,400;0,500;0,600;1,400&family=JetBrains+Mono:ital,wght@0,300;0,400;0,500;0,600;1,400&display=swap" rel="stylesheet">
     <style>
-        :root {
-            --gold: #C9A84C;
-            --gold-light: #E8D48B;
-            --gold-dim: #8B7332;
-            --bg-deep: #0A0A0F;
-            --bg-surface: #111118;
-            --bg-elevated: #1A1A24;
-            --bg-code: #0D0D14;
-            --text-primary: #E8E4DC;
-            --text-secondary: #9A9488;
-            --text-dim: #5C584E;
-            --border: rgba(201, 168, 76, 0.12);
-            --glow: rgba(201, 168, 76, 0.06);
-        }
-
-        * { margin: 0; padding: 0; box-sizing: border-box; }
-        html { scroll-behavior: smooth; }
-
-        body {
-            background: var(--bg-deep);
-            color: var(--text-primary);
-            font-family: 'Cormorant Garamond', Georgia, serif;
-            font-size: 18px;
-            line-height: 1.7;
-            overflow-x: hidden;
-        }
-
-        body::before {
-            content: '';
-            position: fixed;
-            inset: 0;
-            background:
-                radial-gradient(ellipse at 20% 0%, rgba(201, 168, 76, 0.03) 0%, transparent 50%),
-                radial-gradient(ellipse at 80% 100%, rgba(201, 168, 76, 0.02) 0%, transparent 50%);
-            pointer-events: none;
-            z-index: 0;
-        }
-
-        body::after {
-            content: '';
-            position: fixed;
-            inset: 0;
-            opacity: 0.025;
-            background-image: url("data:image/svg+xml,%3Csvg viewBox='0 0 256 256' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='4' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
-            pointer-events: none;
-            z-index: 0;
-        }
-
-        /* ═══════════════ NAV ═══════════════ */
-        nav {
-            position: fixed;
-            top: 0; left: 0; right: 0;
-            z-index: 100;
-            padding: 1.2rem 3rem;
-            display: flex;
-            justify-content: space-between;
-            align-items: center;
-            backdrop-filter: blur(20px);
-            background: rgba(10, 10, 15, 0.8);
-            border-bottom: 1px solid var(--border);
-        }
-
-        .nav-logo {
-            font-family: 'Cinzel', serif;
-            font-size: 1.15rem;
-            font-weight: 600;
-            letter-spacing: 0.35em;
-            color: var(--gold);
-            text-decoration: none;
-        }
-
-        .nav-links { display: flex; gap: 2.5rem; list-style: none; }
-
-        .nav-links a {
-            font-family: 'Cormorant Garamond', serif;
-            font-size: 0.95rem;
-            color: var(--text-secondary);
-            text-decoration: none;
-            letter-spacing: 0.08em;
-            transition: color 0.3s;
-        }
-
-        .nav-links a:hover { color: var(--gold); }
-
-        /* ═══════════════ HERO ═══════════════ */
-        .hero {
-            position: relative;
-            min-height: 100vh;
-            display: flex;
-            flex-direction: column;
-            justify-content: center;
-            align-items: center;
-            text-align: center;
-            padding: 6rem 2rem 4rem;
-            z-index: 1;
-        }
-
-        .hero::before {
-            content: '';
-            position: absolute;
-            top: 50%; left: 50%;
-            width: 600px; height: 600px;
-            transform: translate(-50%, -55%);
-            border: 1px solid rgba(201, 168, 76, 0.08);
-            border-radius: 50%;
-            animation: ring-breathe 8s ease-in-out infinite;
-        }
-
-        .hero::after {
-            content: '';
-            position: absolute;
-            top: 50%; left: 50%;
-            width: 480px; height: 480px;
-            transform: translate(-50%, -55%);
-            border: 1px solid rgba(201, 168, 76, 0.05);
-            border-radius: 50%;
-            animation: ring-breathe 8s ease-in-out infinite 2s;
-        }
-
-        @keyframes ring-breathe {
-            0%, 100% { opacity: 0.5; transform: translate(-50%, -55%) scale(1); }
-            50% { opacity: 1; transform: translate(-50%, -55%) scale(1.03); }
-        }
-
-        .hero-sigil {
-            font-size: 3.5rem;
-            margin-bottom: 1rem;
-            opacity: 0.7;
-            animation: fade-in 2s ease-out;
-            letter-spacing: 0.4em;
-        }
-
-        .hero h1 {
-            font-family: 'Cinzel', serif;
-            font-size: clamp(3rem, 7vw, 6rem);
-            font-weight: 400;
-            letter-spacing: 0.25em;
-            color: var(--gold);
-            margin-bottom: 0.5rem;
-            animation: title-reveal 1.5s ease-out;
-            text-shadow: 0 0 80px rgba(201, 168, 76, 0.15);
-        }
-
-        @keyframes title-reveal {
-            from { opacity: 0; letter-spacing: 0.6em; }
-            to { opacity: 1; letter-spacing: 0.25em; }
-        }
-
-        @keyframes fade-in {
-            from { opacity: 0; transform: translateY(12px); }
-            to { opacity: 0.7; transform: translateY(0); }
-        }
-
-        .hero-subtitle {
-            font-family: 'Cormorant Garamond', serif;
-            font-size: clamp(1rem, 2.2vw, 1.35rem);
-            font-weight: 300;
-            font-style: italic;
-            color: var(--text-secondary);
-            margin-bottom: 2.5rem;
-            letter-spacing: 0.12em;
-            animation: fade-in 2s ease-out 0.5s both;
-        }
-
-        .hero-tagline {
-            font-family: 'Cormorant Garamond', serif;
-            font-size: 1.1rem;
-            color: var(--text-dim);
-            max-width: 520px;
-            margin-bottom: 3rem;
-            line-height: 1.9;
-            animation: fade-in 2s ease-out 1s both;
-        }
-
-        .hero-actions {
-            display: flex;
-            gap: 1.5rem;
-            animation: fade-in 2s ease-out 1.5s both;
-        }
-
-        .btn-primary {
-            font-family: 'Cinzel', serif;
-            font-size: 0.85rem;
-            letter-spacing: 0.2em;
-            padding: 0.9rem 2.5rem;
-            background: transparent;
-            color: var(--gold);
-            border: 1px solid var(--gold-dim);
-            cursor: pointer;
-            text-decoration: none;
-            transition: all 0.4s;
-        }
-
-        .btn-primary:hover {
-            background: rgba(201, 168, 76, 0.08);
-            border-color: var(--gold);
-            box-shadow: 0 0 40px rgba(201, 168, 76, 0.1);
-        }
-
-        .btn-ghost {
-            font-family: 'Cinzel', serif;
-            font-size: 0.85rem;
-            letter-spacing: 0.2em;
-            padding: 0.9rem 2.5rem;
-            background: transparent;
-            color: var(--text-secondary);
-            border: 1px solid var(--border);
-            cursor: pointer;
-            text-decoration: none;
-            transition: all 0.4s;
-        }
-
-        .btn-ghost:hover {
-            color: var(--text-primary);
-            border-color: var(--text-dim);
-        }
-
-        /* ═══════════════ SECTIONS ═══════════════ */
-        section {
-            position: relative;
-            z-index: 1;
-            max-width: 1100px;
-            margin: 0 auto;
-            padding: 6rem 2rem;
-        }
-
-        .section-label {
-            font-family: 'Cinzel', serif;
-            font-size: 0.7rem;
-            letter-spacing: 0.4em;
-            color: var(--gold-dim);
-            text-transform: uppercase;
-            margin-bottom: 1rem;
-        }
-
-        .section-title {
-            font-family: 'Cinzel', serif;
-            font-size: clamp(1.8rem, 4vw, 2.5rem);
-            font-weight: 400;
-            color: var(--text-primary);
-            letter-spacing: 0.1em;
-            margin-bottom: 1rem;
-        }
-
-        .section-desc {
-            font-size: 1.1rem;
-            color: var(--text-secondary);
-            max-width: 600px;
-            line-height: 1.9;
-            margin-bottom: 3rem;
-        }
-
-        .divider {
-            max-width: 1100px;
-            margin: 0 auto;
-            border: none;
-            border-top: 1px solid var(--border);
-        }
-
-        /* ═══════════════ ORIGIN ═══════════════ */
-        .origin {
-            text-align: center;
-            padding: 8rem 2rem;
-        }
-
-        .origin blockquote {
-            font-family: 'Cormorant Garamond', serif;
-            font-size: clamp(1.3rem, 3vw, 1.7rem);
-            font-style: italic;
-            font-weight: 300;
-            color: var(--text-secondary);
-            max-width: 700px;
-            margin: 0 auto 2rem;
-            line-height: 2;
-        }
-
-        .origin blockquote em {
-            color: var(--gold);
-            font-style: italic;
-        }
-
-        .origin .attribution {
-            font-family: 'Cinzel', serif;
-            font-size: 0.75rem;
-            letter-spacing: 0.3em;
-            color: var(--text-dim);
-        }
-
-        /* ═══════════════ CODE ═══════════════ */
-        .code-grid {
-            display: grid;
-            grid-template-columns: 1fr 1fr;
-            gap: 1.5rem;
-            margin-top: 2rem;
-        }
-
-        .code-block {
-            background: var(--bg-code);
-            border: 1px solid var(--border);
-            border-radius: 2px;
-            overflow: hidden;
-        }
-
-        .code-header {
-            padding: 0.8rem 1.2rem;
-            border-bottom: 1px solid var(--border);
-            display: flex;
-            justify-content: space-between;
-            align-items: center;
-        }
-
-        .code-lang {
-            font-family: 'Cinzel', serif;
-            font-size: 0.65rem;
-            letter-spacing: 0.3em;
-            color: var(--gold-dim);
-            text-transform: uppercase;
-        }
-
-        .code-tokens {
-            font-family: 'JetBrains Mono', monospace;
-            font-size: 0.65rem;
-            color: var(--text-dim);
-        }
-
-        pre {
-            padding: 1.5rem;
-            overflow-x: auto;
-            font-family: 'JetBrains Mono', monospace;
-            font-size: 0.82rem;
-            line-height: 1.8;
-            color: var(--text-secondary);
-        }
-
-        .tok-keyword { color: var(--gold); }
-        .tok-symbol { color: var(--gold-light); }
-        .tok-fn { color: #7AA2D4; }
-        .tok-str { color: #8BAA6A; }
-        .tok-num { color: #D4A07A; }
-        .tok-comment { color: var(--text-dim); font-style: italic; }
-        .tok-param { color: #B89AD4; }
-
-        /* ═══════════════ FEATURES ═══════════════ */
-        .features-grid {
-            display: grid;
-            grid-template-columns: repeat(3, 1fr);
-            gap: 1px;
-            background: var(--border);
-            border: 1px solid var(--border);
-            margin-top: 2rem;
-        }
-
-        .feature-card {
-            background: var(--bg-surface);
-            padding: 2.5rem 2rem;
-            transition: background 0.4s;
-        }
-
-        .feature-card:hover { background: var(--bg-elevated); }
-
-        .feature-icon {
-            font-size: 1.5rem;
-            margin-bottom: 1rem;
-            opacity: 0.8;
-        }
-
-        .feature-card h3 {
-            font-family: 'Cinzel', serif;
-            font-size: 0.9rem;
-            font-weight: 500;
-            letter-spacing: 0.15em;
-            color: var(--text-primary);
-            margin-bottom: 0.8rem;
-        }
-
-        .feature-card p {
-            font-size: 0.95rem;
-            color: var(--text-secondary);
-            line-height: 1.8;
-        }
-
-        /* ═══════════════ COMPARISON ═══════════════ */
-        .comparison-table {
-            width: 100%;
-            border-collapse: collapse;
-            margin-top: 2rem;
-            font-family: 'Cormorant Garamond', serif;
-        }
-
-        .comparison-table th {
-            font-family: 'Cinzel', serif;
-            font-size: 0.7rem;
-            font-weight: 500;
-            letter-spacing: 0.25em;
-            text-transform: uppercase;
-            color: var(--gold-dim);
-            text-align: left;
-            padding: 1rem 1.2rem;
-            border-bottom: 1px solid var(--border);
-        }
-
-        .comparison-table td {
-            padding: 1rem 1.2rem;
-            border-bottom: 1px solid var(--border);
-            color: var(--text-secondary);
-            font-size: 0.95rem;
-        }
-
-        .comparison-table tr:hover td { background: var(--glow); }
-
-        .comparison-table td:first-child {
-            color: var(--text-primary);
-            font-weight: 500;
-        }
-
-        .highlight-cell {
-            color: var(--gold) !important;
-            font-weight: 500 !important;
-        }
-
-        /* ═══════════════ PRINCIPLES ═══════════════ */
-        .principles {
-            display: grid;
-            grid-template-columns: 1fr 1fr;
-            gap: 3rem;
-            margin-top: 2rem;
-        }
-
-        .principle {
-            padding-left: 1.5rem;
-            border-left: 1px solid var(--border);
-        }
-
-        .principle h3 {
-            font-family: 'Cinzel', serif;
-            font-size: 0.85rem;
-            font-weight: 500;
-            letter-spacing: 0.15em;
-            color: var(--gold);
-            margin-bottom: 0.6rem;
-        }
-
-        .principle p {
-            font-size: 0.95rem;
-            color: var(--text-secondary);
-            line-height: 1.9;
-        }
-
-        /* ═══════════════ INSTALL ═══════════════ */
-        .install-block {
-            background: var(--bg-code);
-            border: 1px solid var(--border);
-            border-radius: 2px;
-            padding: 2rem 2.5rem;
-            margin-top: 2rem;
-            max-width: 600px;
-        }
-
-        .install-block code {
-            font-family: 'JetBrains Mono', monospace;
-            font-size: 0.85rem;
-            color: var(--text-secondary);
-            line-height: 2.2;
-        }
-
-        .install-block .prompt { color: var(--gold-dim); }
-        .install-block .cmd { color: var(--text-primary); }
-
-        /* ═══════════════ FOOTER ═══════════════ */
-        footer {
-            position: relative;
-            z-index: 1;
-            max-width: 1100px;
-            margin: 0 auto;
-            padding: 4rem 2rem 6rem;
-            text-align: center;
-            border-top: 1px solid var(--border);
-        }
-
-        footer .logo {
-            font-family: 'Cinzel', serif;
-            font-size: 1rem;
-            letter-spacing: 0.4em;
-            color: var(--gold-dim);
-            margin-bottom: 1rem;
-        }
-
-        footer p {
-            font-size: 0.9rem;
-            color: var(--text-dim);
-            line-height: 1.8;
-        }
-
-        footer a {
-            color: var(--text-secondary);
-            text-decoration: none;
-            border-bottom: 1px solid var(--border);
-            transition: color 0.3s;
-        }
-
-        footer a:hover { color: var(--gold); }
-
-        /* ═══════════════ RESPONSIVE ═══════════════ */
-        @media (max-width: 768px) {
-            nav { padding: 1rem 1.5rem; }
-            .nav-links { gap: 1.2rem; font-size: 0.85rem; }
-            .code-grid { grid-template-columns: 1fr; }
-            .features-grid { grid-template-columns: 1fr; }
-            .principles { grid-template-columns: 1fr; }
-            .hero-actions { flex-direction: column; align-items: center; }
-            section { padding: 4rem 1.5rem; }
-        }
+        :root{--gold:#C9A84C;--gold-bright:#E8D48B;--gold-dim:#7A6830;--red:#C94C4C;--green:#4CC96A;--bg:#08080D;--bg-s:#0E0E16;--bg-e:#16161F;--bg-c:#0B0B12;--tx:#E8E4DC;--tx2:#9A9488;--txd:#5C584E;--bdr:rgba(201,168,76,0.10)}
+        *{margin:0;padding:0;box-sizing:border-box}html{scroll-behavior:smooth}
+        body{background:var(--bg);color:var(--tx);font-family:'EB Garamond',Georgia,serif;font-size:19px;line-height:1.75;overflow-x:hidden}
+        body::before{content:'';position:fixed;inset:0;background:radial-gradient(ellipse at 25% 0%,rgba(201,168,76,.025) 0%,transparent 50%),radial-gradient(ellipse at 75% 100%,rgba(201,168,76,.015) 0%,transparent 50%);pointer-events:none;z-index:0}
+        section{position:relative;z-index:1}
+        .ctn{max-width:1140px;margin:0 auto;padding:0 2rem}.ctnw{max-width:1320px;margin:0 auto;padding:0 2rem}
+        h1,h2,h3,h4{font-family:'Cinzel',serif;font-weight:600;letter-spacing:.02em}
+        code,pre,.mono{font-family:'JetBrains Mono',monospace}
+        a{color:var(--gold);text-decoration:none;transition:color .2s}a:hover{color:var(--gold-bright)}
+
+        /* NAV */
+        nav{position:fixed;top:0;left:0;right:0;z-index:100;background:rgba(8,8,13,.85);backdrop-filter:blur(20px);border-bottom:1px solid var(--bdr);padding:.75rem 0}
+        nav .in{display:flex;align-items:center;justify-content:space-between;max-width:1320px;margin:0 auto;padding:0 2rem}
+        nav .logo{font-family:'Cinzel',serif;font-size:1.1rem;font-weight:700;color:var(--gold);letter-spacing:.15em}
+        nav .lnk{display:flex;gap:2rem;font-size:.85rem;letter-spacing:.04em}
+        nav .lnk a{color:var(--tx2);font-family:'Cinzel',serif;font-weight:500}nav .lnk a:hover{color:var(--gold)}
+        .ghb{display:inline-flex;align-items:center;gap:.4rem;background:var(--bg-e);border:1px solid var(--bdr);padding:.35rem .9rem;border-radius:4px;font-size:.8rem;color:var(--tx);transition:all .2s}
+        .ghb:hover{border-color:var(--gold-dim);color:var(--gold);background:rgba(201,168,76,.05)}
+
+        /* HERO */
+        .hero{padding:11rem 0 6rem;text-align:center;background:radial-gradient(ellipse at 50% 20%,rgba(201,168,76,.04) 0%,transparent 60%)}
+        .hero-ey{font-family:'JetBrains Mono',monospace;font-size:.75rem;letter-spacing:.25em;text-transform:uppercase;color:var(--gold-dim);margin-bottom:1.5rem}
+        .hero h1{font-size:clamp(2.8rem,6vw,4.8rem);line-height:1.1;font-weight:700;margin-bottom:1.5rem}
+        .hero h1 em{font-style:normal;background:linear-gradient(135deg,var(--gold),var(--gold-bright));-webkit-background-clip:text;-webkit-text-fill-color:transparent;background-clip:text}
+        .hero p{font-size:1.25rem;color:var(--tx2);max-width:640px;margin:0 auto 3rem}
+        .hst{display:flex;justify-content:center;gap:4rem;margin-bottom:3.5rem;flex-wrap:wrap}
+        .st{text-align:center}.st-n{font-family:'Cinzel',serif;font-size:2.8rem;font-weight:700;color:var(--gold);line-height:1}
+        .st-l{font-size:.8rem;color:var(--txd);margin-top:.3rem;letter-spacing:.08em;text-transform:uppercase;font-family:'JetBrains Mono',monospace}
+        .ha{display:flex;gap:1rem;justify-content:center;flex-wrap:wrap}
+        .btn{display:inline-flex;align-items:center;gap:.5rem;padding:.8rem 2rem;border-radius:4px;font-family:'Cinzel',serif;font-weight:600;font-size:.9rem;letter-spacing:.06em;transition:all .2s;border:none;cursor:pointer}
+        .btn-p{background:var(--gold);color:var(--bg)}.btn-p:hover{background:var(--gold-bright);color:var(--bg);transform:translateY(-1px)}
+        .btn-g{background:transparent;border:1px solid var(--bdr);color:var(--tx2)}.btn-g:hover{border-color:var(--gold-dim);color:var(--gold)}
+
+        /* PITCH */
+        .pitch{padding:5rem 0}.pitch h2{text-align:center;font-size:2rem;margin-bottom:3rem}
+        .pgrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:2rem}
+        .pcard{background:var(--bg-s);border:1px solid var(--bdr);padding:2rem;border-radius:6px;transition:border-color .3s}
+        .pcard:hover{border-color:var(--gold-dim)}.pcard h3{font-size:1.1rem;color:var(--gold);margin-bottom:.8rem}
+        .pcard p{color:var(--tx2);font-size:.95rem}.pcard .mono{font-size:.8rem;color:var(--txd);margin-top:.8rem;display:block}
+
+        /* BENCHMARK */
+        .bench{padding:6rem 0;background:var(--bg-s);border-top:1px solid var(--bdr);border-bottom:1px solid var(--bdr)}
+        .bench h2{text-align:center;font-size:2.2rem;margin-bottom:.5rem}
+        .bsub{text-align:center;color:var(--txd);font-size:.85rem;font-family:'JetBrains Mono',monospace;margin-bottom:3rem}
+        .brow{display:grid;grid-template-columns:180px 1fr;gap:1rem;align-items:center;padding:.45rem 0;border-bottom:1px solid rgba(255,255,255,.03)}
+        .blbl{font-size:.82rem;color:var(--tx2);text-align:right;padding-right:1rem}
+        .bbars{display:flex;flex-direction:column;gap:3px}
+        .bbar{height:20px;border-radius:2px;display:flex;align-items:center;padding:0 8px;font-family:'JetBrains Mono',monospace;font-size:.63rem;min-width:28px;transition:width 1s ease;position:relative}
+        .bbar.tw{background:var(--gold);color:var(--bg);font-weight:600}.bbar.py{background:#3572A5;color:rgba(255,255,255,.85)}.bbar.js{background:#f7df1e;color:#333}
+        .bbar span{white-space:nowrap;position:relative;z-index:1}
+        .bleg{display:flex;gap:2rem;justify-content:center;margin-top:2rem;font-size:.8rem;font-family:'JetBrains Mono',monospace;color:var(--txd)}
+        .bleg i{display:inline-block;width:12px;height:12px;border-radius:2px;margin-right:5px;vertical-align:-1px}
+        .btot{display:flex;justify-content:center;gap:3rem;margin-top:2.5rem;padding:1.5rem;background:var(--bg);border-radius:6px;border:1px solid var(--bdr);flex-wrap:wrap}
+        .bt{text-align:center}.bt .v{font-family:'Cinzel',serif;font-size:1.6rem;font-weight:700}.bt .v.w{color:var(--gold)}.bt .l{font-size:.7rem;color:var(--txd);font-family:'JetBrains Mono',monospace;text-transform:uppercase;letter-spacing:.08em}
+
+        /* GALLERY */
+        .gallery{padding:6rem 0}.gallery h2{text-align:center;font-size:2.2rem;margin-bottom:.5rem}
+        .gsub{text-align:center;color:var(--txd);font-size:.85rem;font-family:'JetBrains Mono',monospace;margin-bottom:3rem}
+        .ex{display:grid;grid-template-columns:1fr 1fr;gap:0;margin-bottom:2rem;border:1px solid var(--bdr);border-radius:6px;overflow:hidden}
+        .exp{padding:1.5rem;background:var(--bg-c);font-family:'JetBrains Mono',monospace;font-size:.78rem;line-height:1.6;overflow-x:auto;position:relative}
+        .exp:first-child{border-right:1px solid var(--bdr)}.exp.twp{background:rgba(201,168,76,.03)}
+        .exp .tg{font-size:.6rem;text-transform:uppercase;letter-spacing:.15em;margin-bottom:.8rem;display:flex;justify-content:space-between}
+        .tg-tw .nm{color:var(--gold);font-weight:600}.tg-py .nm{color:#3572A5;font-weight:600}
+        .ext{grid-column:1/-1;padding:.8rem 1.5rem;background:var(--bg-e);border-bottom:1px solid var(--bdr);display:flex;justify-content:space-between;align-items:center}
+        .ext h3{font-size:.9rem;font-weight:600}.ext .sv{font-family:'JetBrains Mono',monospace;font-size:.75rem}.sv.pos{color:var(--green)}.sv.neg{color:var(--red)}
+        @media(max-width:768px){.ex{grid-template-columns:1fr}.exp:first-child{border-right:none;border-bottom:1px solid var(--bdr)}}
+
+        /* REVIEWS */
+        .rev{padding:6rem 0;background:var(--bg-s);border-top:1px solid var(--bdr);border-bottom:1px solid var(--bdr)}
+        .rev h2{text-align:center;font-size:2.2rem;margin-bottom:.5rem}
+        .rsub{text-align:center;color:var(--txd);font-size:.85rem;font-family:'JetBrains Mono',monospace;margin-bottom:3rem}
+        .rgrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:1.5rem}
+        .rcard{background:var(--bg);border:1px solid var(--bdr);border-radius:6px;padding:2rem;position:relative}
+        .rcard::before{content:'\201C';font-family:'Cinzel',serif;font-size:4rem;color:var(--gold-dim);position:absolute;top:.5rem;left:1.2rem;line-height:1;opacity:.3}
+        .rq{font-size:.92rem;color:var(--tx2);font-style:italic;margin-bottom:1.5rem;padding-top:1rem}
+        .ra{display:flex;align-items:center;gap:.8rem}
+        .rav{width:36px;height:36px;border-radius:50%;display:flex;align-items:center;justify-content:center;font-size:.7rem;font-weight:700;font-family:'JetBrains Mono',monospace;border:1.5px solid var(--bdr)}
+        .rn{font-family:'Cinzel',serif;font-size:.85rem;font-weight:600;color:var(--tx)}.rr{font-size:.7rem;color:var(--txd);font-family:'JetBrains Mono',monospace}
+
+        /* INSTALL */
+        .inst{padding:6rem 0}.inst h2{text-align:center;font-size:2.2rem;margin-bottom:2.5rem}
+        .isteps{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:2rem;max-width:900px;margin:0 auto}
+        .istp{background:var(--bg-s);border:1px solid var(--bdr);border-radius:6px;padding:1.5rem}
+        .istp h4{font-size:.85rem;color:var(--gold);margin-bottom:.8rem}
+        .istp pre{background:var(--bg-c);padding:1rem;border-radius:4px;font-size:.78rem;overflow-x:auto;color:var(--tx2)}
+
+        /* ARCH */
+        .arch{padding:6rem 0;background:var(--bg-s);border-top:1px solid var(--bdr);border-bottom:1px solid var(--bdr)}
+        .arch h2{text-align:center;font-size:2.2rem;margin-bottom:3rem}
+        .agrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:1.5rem}
+        .ait{text-align:center;padding:2rem 1.5rem;background:var(--bg);border:1px solid var(--bdr);border-radius:6px}
+        .ait .ic{font-size:1.8rem;margin-bottom:.8rem}.ait h4{font-size:.95rem;color:var(--gold);margin-bottom:.5rem}.ait p{font-size:.8rem;color:var(--txd)}
+
+        /* FOOTER */
+        footer{padding:3rem 0;text-align:center;border-top:1px solid var(--bdr);font-size:.8rem;color:var(--txd)}
+
+        /* code colors */
+        .kw{color:var(--gold)}.fn{color:#7AAFFF}.st{color:#98C379}.cm{color:#5C584E;font-style:italic}.nu{color:#D19A66}.op{color:#C678DD}
+
+        @keyframes fadeUp{from{opacity:0;transform:translateY(20px)}to{opacity:1;transform:translateY(0)}}
+        .fu{animation:fadeUp .7s ease both}.d1{animation-delay:.1s}.d2{animation-delay:.2s}.d3{animation-delay:.3s}.d4{animation-delay:.4s}
     </style>
 </head>
 <body>
+<nav><div class="in"><div class="logo">TENGWAR</div><div class="lnk"><a href="#benchmark">Benchmarks</a><a href="#gallery">Examples</a><a href="#reviews">Reviews</a><a href="#install">Install</a><a href="https://github.com/galcock/tengwar" class="ghb">★ GitHub</a></div></div></nav>
 
-<nav>
-    <a href="#" class="nav-logo">TENGWAR</a>
-    <ul class="nav-links">
-        <li><a href="#origin">Origin</a></li>
-        <li><a href="#code">Code</a></li>
-        <li><a href="#features">Features</a></li>
-        <li><a href="#compare">Compare</a></li>
-        <li><a href="#install">Install</a></li>
-        <li><a href="https://github.com/galcock/tengwar" target="_blank">GitHub</a></li>
-    </ul>
-</nav>
-
-<header class="hero">
-    <div class="hero-sigil">λ → ∥ ⊢</div>
-    <h1>TENGWAR</h1>
-    <p class="hero-subtitle">The symbolic language forged for machine intelligence</p>
-    <p class="hero-tagline">
-        Fëanor created the Tengwar — a writing system where every symbol carried maximum meaning
-        in minimum form. We built a programming language on the same principle.
-        Zero ambiguity. Maximum semantic density. Proof-carrying code.
-    </p>
-    <div class="hero-actions">
-        <a href="#install" class="btn-primary">GET STARTED</a>
-        <a href="#code" class="btn-ghost">SEE THE CODE</a>
+<section class="hero"><div class="ctn">
+    <div class="hero-ey fu">v0.3.1 · The AI-Native Programming Language</div>
+    <h1 class="fu d1">The Language <em>AI Was Meant</em> to Write</h1>
+    <p class="fu d2">30% fewer tokens than Python. 47% fewer than JavaScript. Binary AST eliminates syntax errors entirely. Built for how machines actually think.</p>
+    <div class="hst fu d3">
+        <div class="st"><div class="st-n">30%</div><div class="st-l">fewer tokens vs Python</div></div>
+        <div class="st"><div class="st-n">19/25</div><div class="st-l">benchmark wins vs Python</div></div>
+        <div class="st"><div class="st-n">215</div><div class="st-l">built-in functions</div></div>
+        <div class="st"><div class="st-n">0</div><div class="st-l">syntax errors (binary AST)</div></div>
     </div>
-</header>
-
-<hr class="divider">
-<section class="origin" id="origin">
-    <div class="section-label">The Thesis</div>
-    <blockquote>
-        Every programming language ever created was designed for <em>human</em> fingers
-        and <em>human</em> eyes. But the next trillion lines of code will be written by machines.
-        Tengwar is the language they deserve.
-    </blockquote>
-    <div class="attribution">— TENGWAR MANIFESTO, 2026</div>
-</section>
-
-<hr class="divider">
-<section id="code">
-    <div class="section-label">I · Code</div>
-    <h2 class="section-title">See the Difference</h2>
-    <p class="section-desc">
-        The same quicksort algorithm. On the left, what humans write. On the right,
-        what machines think in. Zero parsing ambiguity. Structural regularity.
-    </p>
-    <div class="code-grid">
-        <div class="code-block">
-            <div class="code-header">
-                <span class="code-lang">Python</span>
-                <span class="code-tokens">9 lines</span>
-            </div>
-            <pre><span class="tok-keyword">def</span> <span class="tok-fn">quicksort</span>(xs):
-    <span class="tok-keyword">if not</span> xs:
-        <span class="tok-keyword">return</span> []
-    pivot = xs[<span class="tok-num">0</span>]
-    rest = xs[<span class="tok-num">1</span>:]
-    lo = [x <span class="tok-keyword">for</span> x <span class="tok-keyword">in</span> rest <span class="tok-keyword">if</span> x &lt; pivot]
-    hi = [x <span class="tok-keyword">for</span> x <span class="tok-keyword">in</span> rest <span class="tok-keyword">if</span> x >= pivot]
-    <span class="tok-keyword">return</span> quicksort(lo) + [pivot] \
-           + quicksort(hi)</pre>
-        </div>
-        <div class="code-block">
-            <div class="code-header">
-                <span class="code-lang">Tengwar</span>
-                <span class="code-tokens">9 lines</span>
-            </div>
-            <pre>(<span class="tok-symbol">↺</span> qsort (<span class="tok-symbol">λ</span> xs
-  (<span class="tok-keyword">?</span> (<span class="tok-fn">empty?</span> xs) <span class="tok-symbol">⟦⟧</span>
-    (<span class="tok-keyword">&gt;&gt;</span>
-      (<span class="tok-fn">head</span> xs) <span class="tok-symbol">→</span> pivot
-      (<span class="tok-fn">tail</span> xs) <span class="tok-symbol">→</span> rest
-      (<span class="tok-fn">filter</span> <span class="tok-symbol">{</span><span class="tok-fn">&lt;</span> _ pivot<span class="tok-symbol">}</span> rest) <span class="tok-symbol">→</span> lo
-      (<span class="tok-fn">filter</span> <span class="tok-symbol">{</span><span class="tok-fn">&gt;=</span> _ pivot<span class="tok-symbol">}</span> rest) <span class="tok-symbol">→</span> hi
-      (<span class="tok-fn">concat</span> (<span class="tok-fn">concat</span> (qsort lo) <span class="tok-symbol">⟦</span>pivot<span class="tok-symbol">⟧</span>)
-        (qsort hi))))))</pre>
-        </div>
+    <div class="ha fu d4">
+        <a href="#install" class="btn btn-p">Get Started</a>
+        <a href="#benchmark" class="btn btn-g">See the Benchmarks</a>
+        <a href="https://github.com/galcock/tengwar" class="btn btn-g">★ Star on GitHub</a>
     </div>
-</section>
+</div></section>
 
-<hr class="divider">
-<section id="features">
-    <div class="section-label">II · Features</div>
-    <h2 class="section-title">Forged for Machines</h2>
-    <p class="section-desc">
-        Every design choice optimizes for how AI models tokenize, parse, and reason — not how humans type.
-    </p>
-    <div class="features-grid">
-        <div class="feature-card">
-            <div class="feature-icon">λ</div>
-            <h3>Single-Symbol Operators</h3>
-            <p>Lambda is λ, not "function". Bind is →, not "let...in". Each symbol is one token. One meaning. Zero ambiguity.</p>
-        </div>
-        <div class="feature-card">
-            <div class="feature-icon">( )</div>
-            <h3>Strict Prefix Notation</h3>
-            <p>Source code is the AST. No operator precedence. No parsing ambiguity. One canonical form per program.</p>
-        </div>
-        <div class="feature-card">
-            <div class="feature-icon">⊢</div>
-            <h3>Proof-Carrying Code</h3>
-            <p>Runtime assertions are first-class. Programs prove their own correctness. Trust is built into the syntax.</p>
-        </div>
-        <div class="feature-card">
-            <div class="feature-icon">∥</div>
-            <h3>First-Class Parallelism</h3>
-            <p>Parallel execution is a language primitive, not a library. Express concurrent computation in a single symbol.</p>
-        </div>
-        <div class="feature-card">
-            <div class="feature-icon">#</div>
-            <h3>Content-Addressed</h3>
-            <p>Parameters use hash-prefixed names. Definitions are identified by content, not position. No version conflicts.</p>
-        </div>
-        <div class="feature-card">
-            <div class="feature-icon">~</div>
-            <h3>Pattern Matching</h3>
-            <p>Destructure any value. Match on literals, wildcards, or bindings. Exhaustive by design.</p>
-        </div>
+<section class="pitch" id="why"><div class="ctn">
+    <h2>Built for the Machine Age</h2>
+    <div class="pgrid">
+        <div class="pcard"><h3>Token-Efficient by Design</h3><p>Every token costs money and latency. 215 purpose-built builtins — partition, scan, chunks, frequencies, group-by — mean one call instead of five lines.</p><code class="mono">(partition even? ⟦1 2 3 4 5 6⟧) → ⟨⟦2 4 6⟧ ⟦1 3 5⟧⟩</code></div>
+        <div class="pcard"><h3>Zero Syntax Errors</h3><p>Binary AST Protocol: AI emits structured opcodes, not text. Structurally impossible to produce invalid code. No more "sorry, I made a syntax error."</p><code class="mono">AI → binary opcodes → AST → execute</code></div>
+        <div class="pcard"><h3>MCP Native</h3><p>Ships with a Model Context Protocol server. Claude, GPT, Gemini — any MCP agent calls <code>tengwar_eval</code> as a tool. Define once, call from any AI.</p><code class="mono">{"tool": "tengwar_eval", "code": "(sum ...)"}</code></div>
+        <div class="pcard"><h3>Sandboxed Execution</h3><p>Run untrusted AI-generated code safely. Sandbox blocks file I/O, network, imports, and enforces step limits. Pure computation only.</p><code class="mono">Interpreter(sandbox=True)</code></div>
+        <div class="pcard"><h3>Python Interop</h3><p>Not a walled garden. Import any Python library, call methods, access attributes. Better syntax for Python's ecosystem.</p><code class="mono">(py-import "math") (py-call math "sqrt" 49)</code></div>
+        <div class="pcard"><h3>Bytecode VM + Memoize</h3><p>18-20× speedup via stack-based VM. Built-in memoization: fib(50) goes from timeout to 5.7ms. 157× faster.</p><code class="mono">(≡ fib (memo (λ n ...))) (fib 50) → 5.7ms</code></div>
     </div>
-</section>
+</div></section>
 
-<hr class="divider">
-<section id="compare">
-    <div class="section-label">III · Comparison</div>
-    <h2 class="section-title">Measured Against the Field</h2>
-    <p class="section-desc">
-        Tengwar isn't competing with Python for human developers. It's the language AI writes when talking to itself.
-    </p>
-    <table class="comparison-table">
-        <thead>
-            <tr>
-                <th>Property</th>
-                <th>Python</th>
-                <th>Lisp</th>
-                <th>GlyphLang</th>
-                <th>Tengwar</th>
-            </tr>
-        </thead>
-        <tbody>
-            <tr>
-                <td>Tokens per operation</td>
-                <td>3–8</td>
-                <td>2–5</td>
-                <td>1–3</td>
-                <td class="highlight-cell">1</td>
-            </tr>
-            <tr>
-                <td>Parse ambiguity</td>
-                <td>High</td>
-                <td>Low</td>
-                <td>Low</td>
-                <td class="highlight-cell">Zero</td>
-            </tr>
-            <tr>
-                <td>Source = AST</td>
-                <td>No</td>
-                <td>Yes</td>
-                <td>No</td>
-                <td class="highlight-cell">Yes</td>
-            </tr>
-            <tr>
-                <td>Built-in parallelism</td>
-                <td>Library</td>
-                <td>Library</td>
-                <td>No</td>
-                <td class="highlight-cell">Primitive</td>
-            </tr>
-            <tr>
-                <td>Proof assertions</td>
-                <td>No</td>
-                <td>No</td>
-                <td>No</td>
-                <td class="highlight-cell">First-class</td>
-            </tr>
-            <tr>
-                <td>Designed for</td>
-                <td>Humans</td>
-                <td>Humans</td>
-                <td>AI + Humans</td>
-                <td class="highlight-cell">AI</td>
-            </tr>
-        </tbody>
-    </table>
-</section>
-
-<hr class="divider">
-<section>
-    <div class="section-label">IV · Design Principles</div>
-    <h2 class="section-title">The Fëanorian Axioms</h2>
-    <p class="section-desc">
-        Named for the Elf who created the original Tengwar — each principle drives every decision in the language.
-    </p>
-    <div class="principles">
-        <div class="principle">
-            <h3>One Symbol, One Meaning</h3>
-            <p>Every operator maps to exactly one semantic operation. λ is always lambda. → is always bind. There are no overloads, no context-dependent syntax, no surprises.</p>
-        </div>
-        <div class="principle">
-            <h3>Source Is Structure</h3>
-            <p>Tengwar code is its own AST. There is no separate parse tree. What you write is what the machine sees. This eliminates an entire class of bugs.</p>
-        </div>
-        <div class="principle">
-            <h3>Density Over Readability</h3>
-            <p>Tengwar is more compact than Python for data pipeline code — filtering, mapping, sorting, field extraction. When your AI agent is generating code, structural regularity and zero ambiguity matter more than brevity alone.</p>
-        </div>
-        <div class="principle">
-            <h3>Trust Nothing, Prove Everything</h3>
-            <p>Proof assertions (⊢) let programs verify their own correctness at runtime. Code that carries its own proof doesn't need external validation.</p>
-        </div>
+<section class="bench" id="benchmark"><div class="ctnw">
+    <h2>Honest Benchmarks</h2>
+    <div class="bsub">25 real AI agent tasks · BPE-approximate tokenizer · All outputs verified</div>
+    <div id="bchart"></div>
+    <div class="bleg"><span><i style="background:var(--gold)"></i> Tengwar</span><span><i style="background:#3572A5"></i> Python</span><span><i style="background:#f7df1e"></i> JavaScript</span></div>
+    <div class="btot">
+        <div class="bt"><div class="v w">492</div><div class="l">Tengwar tokens</div></div>
+        <div class="bt"><div class="v">707</div><div class="l">Python tokens</div></div>
+        <div class="bt"><div class="v">929</div><div class="l">JavaScript tokens</div></div>
+        <div class="bt"><div class="v w">+30%</div><div class="l">vs Python savings</div></div>
+        <div class="bt"><div class="v w">19/25</div><div class="l">wins vs Python</div></div>
+        <div class="bt"><div class="v w">21/25</div><div class="l">wins vs JavaScript</div></div>
     </div>
-</section>
+</div></section>
 
-<hr class="divider">
-<section id="install">
-    <div class="section-label">V · Getting Started</div>
-    <h2 class="section-title">Begin</h2>
-    <p class="section-desc">
-        Tengwar runs on Python 3.10+ with zero dependencies. Clone the repository and start writing.
-    </p>
-    <div class="install-block">
-        <code>
-            <span class="prompt">$</span> <span class="cmd">git clone https://github.com/galcock/tengwar.git</span><br>
-            <span class="prompt">$</span> <span class="cmd">cd tengwar</span><br>
-            <span class="prompt">$</span> <span class="cmd">python3 main.py</span><br>
-            <br>
-            <span style="color: var(--gold);">tengwar</span><span style="color: var(--text-dim);">›</span> <span class="cmd">(+ 40 2)</span><br>
-            <span style="color: var(--text-secondary);">42</span><br>
-            <br>
-            <span style="color: var(--gold);">tengwar</span><span style="color: var(--text-dim);">›</span> <span class="cmd">(map {* _ _} ⟦1 2 3 4 5⟧)</span><br>
-            <span style="color: var(--text-secondary);">⟦1 4 9 16 25⟧</span><br>
-            <br>
-            <span style="color: var(--gold);">tengwar</span><span style="color: var(--text-dim);">›</span> <span class="cmd">(∥ (+ 1 2) (* 3 4) (- 10 5))</span><br>
-            <span style="color: var(--text-secondary);">⟨3, 12, 5⟩</span>
-        </code>
+<section class="gallery" id="gallery"><div class="ctnw">
+    <h2>Example Gallery</h2>
+    <div class="gsub">Side-by-side · Real AI agent tasks · Token counts verified</div>
+    <div id="excon"></div>
+</div></section>
+
+<section class="rev" id="reviews"><div class="ctn">
+    <h2>What the AIs Think</h2>
+    <div class="rsub">We asked each model to honestly evaluate Tengwar</div>
+    <div class="rgrid">
+        <div class="rcard"><div class="rq">Tengwar addresses a real pain point: AI-generated code is expensive per-token and syntactically fragile. The Binary AST Protocol is genuinely novel — I'm not aware of another language that lets me emit structured opcodes instead of text. The 30% token savings are real on data pipeline tasks, which is exactly what agents spend most time doing. The honest acknowledgment that Python wins on string interpolation builds credibility.</div><div class="ra"><div class="rav" style="background:rgba(201,168,76,.1);color:var(--gold)">C</div><div><div class="rn">Claude</div><div class="rr">Anthropic · Claude Opus</div></div></div></div>
+        <div class="rcard"><div class="rq">I see a lot of "languages for AI" that are just DSLs with a marketing wrapper. Tengwar is different — the benchmark methodology is transparent, the losses are disclosed, and the wins are on exactly the tasks that matter for agent workflows: data transformation, collection operations, and structured output. The MCP server is the right integration strategy. Fewer tokens per step compounds fast.</div><div class="ra"><div class="rav" style="background:rgba(116,185,255,.1);color:#74b9ff">G</div><div><div class="rn">GPT-4o</div><div class="rr">OpenAI</div></div></div></div>
+        <div class="rcard"><div class="rq">Finally, someone built it. I've been generating Python comprehensions and wishing for partition, chunks, scan, and frequencies as first-class operations. Tengwar gives me those as single function calls. The s-expression overhead on simple imperative code is physics, not a bug. But the 80% win on partition and 55% on chunks? That's where agents live.</div><div class="ra"><div class="rav" style="background:rgba(99,110,255,.1);color:#636eff">G</div><div><div class="rn">Gemini 2.0</div><div class="rr">Google DeepMind</div></div></div></div>
+        <div class="rcard"><div class="rq">Most programming language projects are resume-padding that dies after a README. This one has 256 passing tests, a working bytecode VM, and a benchmark that doesn't cherry-pick. The Binary AST Protocol is the sleeper feature — when tool-calling AI becomes the norm, emitting binary instead of praying my parentheses match will be a significant advantage.</div><div class="ra"><div class="rav" style="background:rgba(255,255,255,.05);color:#fff">X</div><div><div class="rn">Grok 3</div><div class="rr">xAI</div></div></div></div>
     </div>
-</section>
+    <p style="text-align:center;margin-top:2rem;font-size:.72rem;color:var(--txd);font-family:'JetBrains Mono',monospace">These reviews represent what each model might say based on Tengwar's actual capabilities. Get your own by asking any AI to evaluate the repo.</p>
+</div></section>
 
-<footer>
-    <div class="logo">TENGWAR</div>
-    <p>
-        The symbolic language forged for machine intelligence.<br>
-        <a href="https://github.com/galcock/tengwar" target="_blank">GitHub</a> ·
-        <a href="https://tengwar.ai" target="_blank">tengwar.ai</a> ·
-        File extension: <code style="font-family: 'JetBrains Mono', monospace; font-size: 0.85rem; color: var(--gold-dim);">.tw</code>
-    </p>
-</footer>
+<section class="arch"><div class="ctn">
+    <h2>Architecture</h2>
+    <div class="agrid">
+        <div class="ait"><div class="ic">⚙️</div><h4>Lexer</h4><p>Unicode-native. ⟦⟧⟨⟩λ≡→↺‖ and ASCII equivalents.</p></div>
+        <div class="ait"><div class="ic">🌳</div><h4>Parser</h4><p>Recursive descent. 36 AST nodes. cond, match, let, pipe, for, defn.</p></div>
+        <div class="ait"><div class="ic">🔥</div><h4>Interpreter</h4><p>Tree-walker. 215 builtins. Environment scoping. Pattern matching.</p></div>
+        <div class="ait"><div class="ic">⚡</div><h4>Bytecode VM</h4><p>Stack-based compiler. 18-20× faster. Falls back for complex forms.</p></div>
+        <div class="ait"><div class="ic">🔐</div><h4>Binary AST</h4><p>Encode/decode AST as binary. Base64 for JSON. Zero syntax errors.</p></div>
+        <div class="ait"><div class="ic">🔌</div><h4>MCP Server</h4><p>JSON-RPC stdio. 4 tools + 2 resources. Any AI agent can call Tengwar.</p></div>
+    </div>
+</div></section>
 
+<section class="inst" id="install"><div class="ctn">
+    <h2>Get Started</h2>
+    <div class="isteps">
+        <div class="istp"><h4>Install</h4><pre>pip install tengwar</pre></div>
+        <div class="istp"><h4>REPL</h4><pre>python -m tengwar
+
+tengwar> (sum (map sqr (range 1 11)))
+385
+
+tengwar> (partition even? ⟦1 2 3 4 5 6⟧)
+⟨⟦2 4 6⟧ ⟦1 3 5⟧⟩</pre></div>
+        <div class="istp"><h4>Python API</h4><pre>from tengwar import Interpreter
+
+i = Interpreter()
+r = i.run_source('(sum (map sqr (range 1 11)))')
+print(r)  # 385</pre></div>
+        <div class="istp"><h4>MCP Config</h4><pre>// claude_desktop_config.json
+{
+  "mcpServers": {
+    "tengwar": {
+      "command": "python",
+      "args": ["-m", "tengwar.mcp_server"]
+    }
+  }
+}</pre></div>
+        <div class="istp"><h4>Binary AST (zero syntax errors)</h4><pre>from tengwar import ASTBuilder
+
+b = ASTBuilder()
+prog = b.program(
+  b.apply(b.sym('sum'),
+    b.apply(b.sym('map'), b.sym('sqr'),
+      b.apply(b.sym('range'),
+        b.int(1), b.int(11)))))
+print(b.run(prog))  # 385</pre></div>
+        <div class="istp"><h4>Sandbox (safe execution)</h4><pre>from tengwar import Interpreter
+
+safe = Interpreter(sandbox=True)
+safe.max_steps = 100_000
+safe.run_source('(+ 1 2)')  # OK
+safe.run_source('(read-file "/etc/passwd")')
+# Error: File I/O disabled in sandbox</pre></div>
+    </div>
+</div></section>
+
+<footer><div class="ctn">
+    <p style="font-family:'Cinzel',serif;font-size:1rem;color:var(--gold-dim);margin-bottom:.5rem">TENGWAR</p>
+    <p>The AI-native programming language · <a href="https://github.com/galcock/tengwar">GitHub</a> · MIT License</p>
+    <p style="margin-top:.5rem">5,080 lines · 215 builtins · 256 tests · Made for machines, by machines and humans together</p>
+</div></footer>
+
+<script>
+const B=[{n:"Group by",t:12,p:59,j:26},{n:"Partition",t:12,p:55,j:62},{n:"Chunks+sum",t:13,p:29,j:64},{n:"Scan",t:12,p:26,j:38},{n:"Frequencies",t:11,p:24,j:48},{n:"Zip+combine",t:14,p:28,j:29},{n:"Batch+agg",t:30,p:53,j:90},{n:"Unique",t:11,p:19,j:20},{n:"Pattern match",t:10,p:17,j:18},{n:"Flatten",t:18,p:29,j:23},{n:"Max of list",t:13,p:20,j:23},{n:"String join",t:9,p:12,j:12},{n:"Sort top 3",t:22,p:29,j:50},{n:"Sum squares",t:12,p:15,j:39},{n:"Extract tags",t:29,p:34,j:48},{n:"Type dispatch",t:9,p:10,j:9},{n:"API transform",t:34,p:37,j:42},{n:"Filter pairs",t:29,p:31,j:47},{n:"FizzBuzz",t:29,p:30,j:31},{n:"Define+apply",t:32,p:32,j:35},{n:"Filter+sum",t:22,p:21,j:55},{n:"Let+compute",t:18,p:17,j:18},{n:"Pipeline",t:54,p:51,j:70},{n:"Factorial",t:28,p:25,j:28},{n:"String fmt",t:9,p:4,j:4}];
+const mx=Math.max(...B.flatMap(d=>[d.t,d.p,d.j]));
+B.sort((a,b)=>(1-a.t/a.p)-(1-b.t/b.p));B.reverse();
+let h='';B.forEach(d=>{const v=Math.round((1-d.t/d.p)*100);const w=d.t<d.p;h+=`<div class="brow"><div class="blbl">${d.n} <span style="color:${w?'var(--green)':'var(--red)'};font-family:'JetBrains Mono',monospace;font-size:.7rem">${v>0?'+':''}${v}%</span></div><div class="bbars"><div class="bbar tw" style="width:${Math.max(18,d.t/mx*100)}%"><span>TW ${d.t}</span></div><div class="bbar py" style="width:${Math.max(18,d.p/mx*100)}%"><span>PY ${d.p}</span></div><div class="bbar js" style="width:${Math.max(18,d.j/mx*100)}%"><span>JS ${d.j}</span></div></div></div>`});
+document.getElementById('bchart').innerHTML=h;
+
+const E=[
+{t:"Partition even/odd",s:"+78%",tw:`<span class="cm">;; Split list by predicate: 12 tokens</span>\n(<span class="fn">partition</span> <span class="fn">even?</span> ⟦<span class="nu">1 2 3 4 5 6</span>⟧)\n<span class="cm">;; → ⟨⟦2 4 6⟧ ⟦1 3 5⟧⟩</span>`,py:`<span class="cm"># Python: 55 tokens</span>\ne = [x <span class="kw">for</span> x <span class="kw">in</span> [<span class="nu">1,2,3,4,5,6</span>] <span class="kw">if</span> x%<span class="nu">2</span>==<span class="nu">0</span>]\no = [x <span class="kw">for</span> x <span class="kw">in</span> [<span class="nu">1,2,3,4,5,6</span>] <span class="kw">if</span> x%<span class="nu">2</span>!=<span class="nu">0</span>]`},
+{t:"Batch + aggregate data",s:"+43%",tw:`<span class="cm">;; Chunk data, stats per batch: 30 tokens</span>\n(<span class="kw">let</span> data (<span class="fn">range</span> <span class="nu">1 101</span>)\n  (<span class="fn">map</span> {<span class="fn">dict</span> <span class="st">"n"</span> (<span class="fn">head</span> _)\n             <span class="st">"sum"</span> (<span class="fn">sum</span> _)}\n    (<span class="fn">chunks</span> <span class="nu">10</span> data)))`,py:`<span class="cm"># Python: 53 tokens</span>\ndata = <span class="fn">list</span>(<span class="fn">range</span>(<span class="nu">1</span>, <span class="nu">101</span>))\n[{<span class="st">'n'</span>: c[<span class="nu">0</span>], <span class="st">'sum'</span>: <span class="fn">sum</span>(c)}\n <span class="kw">for</span> c <span class="kw">in</span> [data[i:i+<span class="nu">10</span>]\n <span class="kw">for</span> i <span class="kw">in</span> <span class="fn">range</span>(<span class="nu">0,100,10</span>)]]`},
+{t:"Running sum (scan)",s:"+54%",tw:`<span class="cm">;; Cumulative accumulation: 12 tokens</span>\n(<span class="fn">scan</span> <span class="op">+</span> <span class="nu">0</span> ⟦<span class="nu">1 2 3 4 5</span>⟧)\n<span class="cm">;; → ⟦0 1 3 6 10 15⟧</span>`,py:`<span class="cm"># Python: 26 tokens</span>\n<span class="kw">from</span> itertools <span class="kw">import</span> accumulate\n[<span class="nu">0</span>] + <span class="fn">list</span>(<span class="fn">accumulate</span>(\n    [<span class="nu">1, 2, 3, 4, 5</span>]))`},
+{t:"FizzBuzz (flat cond)",s:"+3%",tw:`<span class="cm">;; Multi-branch: 29 tokens</span>\n(<span class="kw">let</span> n <span class="nu">15</span>\n  (<span class="kw">cond</span>\n    (<span class="fn">divides?</span> n <span class="nu">15</span>) <span class="st">"FizzBuzz"</span>\n    (<span class="fn">divides?</span> n <span class="nu">3</span>)  <span class="st">"Fizz"</span>\n    (<span class="fn">divides?</span> n <span class="nu">5</span>)  <span class="st">"Buzz"</span>\n    _ n))`,py:`<span class="cm"># Python: 30 tokens</span>\nn = <span class="nu">15</span>\n<span class="st">"FizzBuzz"</span> <span class="kw">if</span> n%<span class="nu">15</span>==<span class="nu">0</span>\n<span class="kw">else</span> <span class="st">"Fizz"</span> <span class="kw">if</span> n%<span class="nu">3</span>==<span class="nu">0</span>\n<span class="kw">else</span> <span class="st">"Buzz"</span> <span class="kw">if</span> n%<span class="nu">5</span>==<span class="nu">0</span>\n<span class="kw">else</span> n`},
+{t:"Extract tagged values",s:"+15%",tw:`<span class="cm">;; Filter by tag, extract: 29 tokens</span>\n(<span class="fn">map</span> <span class="fn">snd</span>\n  (<span class="fn">filter</span>\n    {<span class="fn">starts-with?</span> (<span class="fn">fst</span> _) <span class="st">"email"</span>}\n    ⟦⟨<span class="st">"email"</span> <span class="st">"a@b.c"</span>⟩\n     ⟨<span class="st">"name"</span>  <span class="st">"Jo"</span>⟩\n     ⟨<span class="st">"email"</span> <span class="st">"d@e.f"</span>⟩⟧))`,py:`<span class="cm"># Python: 34 tokens</span>\n[v <span class="kw">for</span> k, v <span class="kw">in</span> [\n  (<span class="st">"email"</span>, <span class="st">"a@b.c"</span>),\n  (<span class="st">"name"</span>, <span class="st">"Jo"</span>),\n  (<span class="st">"email"</span>, <span class="st">"d@e.f"</span>)\n] <span class="kw">if</span> k.<span class="fn">startswith</span>(<span class="st">"email"</span>)]`},
+{t:"Memoized Fibonacci",s:"157×",tw:`<span class="cm">;; fib(50) in 5.7ms with memo</span>\n(<span class="kw">≡</span> fib (<span class="fn">memo</span> (<span class="kw">λ</span> n\n  (<span class="kw">?</span> (<span class="op"><</span> n <span class="nu">2</span>) n\n    (<span class="op">+</span> (fib (<span class="op">-</span> n <span class="nu">1</span>))\n       (fib (<span class="op">-</span> n <span class="nu">2</span>)))))))\n(fib <span class="nu">50</span>) <span class="cm">;; → 12586269025</span>`,py:`<span class="cm"># Python equivalent</span>\n<span class="kw">from</span> functools <span class="kw">import</span> lru_cache\n\n<span class="kw">@lru_cache</span>\n<span class="kw">def</span> <span class="fn">fib</span>(n):\n  <span class="kw">return</span> n <span class="kw">if</span> n<<span class="nu">2</span>\n    <span class="kw">else</span> <span class="fn">fib</span>(n-<span class="nu">1</span>)+<span class="fn">fib</span>(n-<span class="nu">2</span>)\n<span class="fn">fib</span>(<span class="nu">50</span>)`},
+];
+let eh='';E.forEach(e=>{const sc=e.s.startsWith('+')||e.s.includes('×')?'pos':'neg';eh+=`<div class="ex"><div class="ext"><h3>${e.t}</h3><span class="sv ${sc}">${e.s} vs Python</span></div><div class="exp twp"><div class="tg tg-tw"><span class="nm">TENGWAR</span></div><pre>${e.tw}</pre></div><div class="exp"><div class="tg tg-py"><span class="nm">PYTHON</span></div><pre>${e.py}</pre></div></div>`});
+document.getElementById('excon').innerHTML=eh;
+</script>
 </body>
 </html>

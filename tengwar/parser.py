@@ -113,6 +113,26 @@ class Parser:
             return FloatLit(value=float(tok.value), line=tok.line, col=tok.col)
         elif tok.type == TokenType.STRING:
             return StrLit(value=tok.value, line=tok.line, col=tok.col)
+        elif tok.type == TokenType.TEMPLATE:
+            # Template string: desugar $"Hi {name}!" to (fmt "Hi {}!" name)
+            parts = tok.value.split('\x00')
+            fmt_str = parts[0]
+            expr_sources = parts[1:]
+            # Parse each expression
+            from .lexer import tokenize as lex_tokenize
+            parsed_exprs = []
+            for src in expr_sources:
+                src = src.strip()
+                if src:
+                    expr_tokens = lex_tokenize(src)
+                    sub_parser = Parser(expr_tokens)
+                    parsed_exprs.append(sub_parser.parse_expr())
+            args = [StrLit(value=fmt_str, line=tok.line, col=tok.col)] + parsed_exprs
+            return Apply(
+                func=Symbol(name='fmt', line=tok.line, col=tok.col),
+                args=args,
+                line=tok.line, col=tok.col
+            )
         elif tok.type == TokenType.TRUE:
             return BoolLit(value=True, line=tok.line, col=tok.col)
         elif tok.type == TokenType.FALSE:
@@ -168,6 +188,22 @@ class Parser:
             return self.parse_mutate(line, col)
         elif head.type == TokenType.IMPORT:
             return self.parse_import(line, col)
+        elif head.type == TokenType.SYMBOL and head.value == 'let':
+            return self.parse_let(line, col)
+        elif head.type == TokenType.SYMBOL and head.value == 'pipe':
+            return self.parse_pipe(line, col)
+        elif head.type == TokenType.SYMBOL and head.value == 'throw':
+            return self.parse_throw(line, col)
+        elif head.type == TokenType.SYMBOL and head.value == 'catch':
+            return self.parse_catch(line, col)
+        elif head.type == TokenType.SYMBOL and head.value == 'cond':
+            return self.parse_cond_multi(line, col)
+        elif head.type == TokenType.SYMBOL and head.value == 'defn':
+            return self.parse_defn(line, col)
+        elif head.type == TokenType.SYMBOL and head.value == 'for':
+            return self.parse_for(line, col)
+        elif head.type == TokenType.SYMBOL and head.value == 'py-import':
+            return self.parse_py_import(line, col)
         elif head.type in (TokenType.PLUS, TokenType.MINUS, TokenType.STAR,
                            TokenType.SLASH, TokenType.PERCENT, TokenType.EQ,
                            TokenType.NEQ, TokenType.LT, TokenType.GT,
@@ -308,6 +344,33 @@ class Parser:
         self.expect(TokenType.RPAREN)
         return Match(expr=expr, cases=cases, line=line, col=col)
 
+    def parse_cond_multi(self, line: int, col: int) -> Cond:
+        """Multi-branch conditional. Desugars to nested Cond nodes.
+        Flat syntax: (cond test1 val1 test2 val2 ... _ default)
+        Last test can be 'else' or '_' as catch-all."""
+        self.advance()  # consume 'cond'
+        branches = []
+        while self.peek_type() != TokenType.RPAREN:
+            test = self.parse_expr()
+            if self.peek_type() == TokenType.RPAREN:
+                # Odd — last is default value with implicit _ test
+                branches.append((Symbol(name='_', line=line, col=col), test))
+                break
+            val = self.parse_expr()
+            branches.append((test, val))
+        self.expect(TokenType.RPAREN)
+        if not branches:
+            return UnitLit(line=line, col=col)
+        # Build nested Cond from right to left
+        result = UnitLit(line=line, col=col)
+        for test, val in reversed(branches):
+            if isinstance(test, Symbol) and test.name in ('else', '_'):
+                result = val
+            else:
+                result = Cond(condition=test, then_branch=val,
+                             else_branch=result, line=line, col=col)
+        return result
+
     def parse_seq(self, line: int, col: int) -> Seq:
         """(>> expr1 expr2 ...)"""
         self.advance()  # consume >>
@@ -383,6 +446,108 @@ class Parser:
         addr = self.parse_expr()
         self.expect(TokenType.RPAREN)
         return Import(addr=addr, line=line, col=col)
+
+    def parse_let(self, line: int, col: int) -> Let:
+        """(let x 1 y 2 ... body)"""
+        self.advance()  # consume 'let'
+        bindings = []
+        # Parse pairs until we hit the last expression (the body)
+        exprs = []
+        while self.peek_type() != TokenType.RPAREN:
+            exprs.append(self.parse_expr())
+        self.expect(TokenType.RPAREN)
+        # Last expr is body, everything before is name/value pairs
+        if len(exprs) < 1:
+            raise ParseError("let requires at least a body", line, col)
+        body = exprs[-1]
+        pairs = exprs[:-1]
+        if len(pairs) % 2 != 0:
+            raise ParseError("let requires even number of binding terms", line, col)
+        for i in range(0, len(pairs), 2):
+            bindings.append((pairs[i], pairs[i+1]))
+        return Let(bindings=bindings, body=body, line=line, col=col)
+
+    def parse_pipe(self, line: int, col: int) -> Pipe:
+        """(pipe value f1 f2 f3)"""
+        self.advance()  # consume 'pipe'
+        value = self.parse_expr()
+        funcs = []
+        while self.peek_type() != TokenType.RPAREN:
+            funcs.append(self.parse_expr())
+        self.expect(TokenType.RPAREN)
+        return Pipe(value=value, funcs=funcs, line=line, col=col)
+
+    def parse_throw(self, line: int, col: int) -> Throw:
+        """(throw expr)"""
+        self.advance()  # consume 'throw'
+        expr = self.parse_expr()
+        self.expect(TokenType.RPAREN)
+        return Throw(expr=expr, line=line, col=col)
+
+    def parse_catch(self, line: int, col: int) -> Catch:
+        """(catch expr handler)"""
+        self.advance()  # consume 'catch'
+        expr = self.parse_expr()
+        handler = self.parse_expr()
+        self.expect(TokenType.RPAREN)
+        return Catch(expr=expr, handler=handler, line=line, col=col)
+
+    def parse_py_import(self, line: int, col: int) -> PyImportNode:
+        """(py-import \"module\") or (py-import \"module\" alias)"""
+        self.advance()  # consume 'py-import'
+        module_name = self.parse_expr()
+        alias = ""
+        if self.peek_type() != TokenType.RPAREN:
+            alias_node = self.parse_expr()
+            if isinstance(alias_node, Symbol):
+                alias = alias_node.name
+        self.expect(TokenType.RPAREN)
+        return PyImportNode(module_name=module_name, alias=alias, line=line, col=col)
+
+    def parse_defn(self, line: int, col: int) -> Seq:
+        """(defn name params... body) → (>> (def name (fn params... body)))
+        Short form for defining named functions with auto-recursion."""
+        self.advance()  # consume 'defn'
+        name = self.parse_expr()  # function name
+        # Collect params until we hit the body (last expr before RPAREN)
+        exprs = []
+        while self.peek_type() != TokenType.RPAREN:
+            exprs.append(self.parse_expr())
+        self.expect(TokenType.RPAREN)
+        # Last expr is body, rest are params
+        if not exprs:
+            raise ParseError("defn requires at least a body")
+        body = exprs[-1]
+        params = exprs[:-1]
+        # Build: (def name (fn params body))
+        lam = Lambda(params=params, body=body, line=line, col=col)
+        return Define(name=name, value=lam, line=line, col=col)
+
+    def parse_for(self, line: int, col: int):
+        """(for x coll body) → (map (fn x body) coll)
+        (for x coll when pred body) → (map (fn x body) (filter (fn x pred) coll))
+        Comprehension-like syntax."""
+        self.advance()  # consume 'for'
+        var = self.parse_expr()  # binding variable
+        coll = self.parse_expr()  # collection
+        # Check for 'when' filter
+        when_pred = None
+        if (self.peek_type() == TokenType.SYMBOL and
+            self.tokens[self.pos].value == 'when'):
+            self.advance()  # consume 'when'
+            when_pred = self.parse_expr()
+        body = self.parse_expr()
+        self.expect(TokenType.RPAREN)
+        # Build: (map (fn var body) coll) or (map (fn var body) (filter (fn var pred) coll))
+        map_fn = Lambda(params=[var], body=body, line=line, col=col)
+        if when_pred:
+            filter_fn = Lambda(params=[var], body=when_pred, line=line, col=col)
+            filtered = Apply(func=Symbol(name='filter', line=line, col=col),
+                           args=[filter_fn, coll], line=line, col=col)
+            return Apply(func=Symbol(name='map', line=line, col=col),
+                       args=[map_fn, filtered], line=line, col=col)
+        return Apply(func=Symbol(name='map', line=line, col=col),
+                   args=[map_fn, coll], line=line, col=col)
 
     def parse_binop(self, line: int, col: int) -> BinOp:
         """(op left right)"""
