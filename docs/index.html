@@ -569,44 +569,38 @@
     <h2 class="section-title">See the Difference</h2>
     <p class="section-desc">
         The same quicksort algorithm. On the left, what humans write. On the right,
-        what machines think in. Every token carries meaning. Nothing is wasted.
+        what machines think in. Zero parsing ambiguity. Structural regularity.
     </p>
     <div class="code-grid">
         <div class="code-block">
             <div class="code-header">
                 <span class="code-lang">Python</span>
-                <span class="code-tokens">~48 tokens</span>
+                <span class="code-tokens">9 lines</span>
             </div>
-            <pre><span class="tok-keyword">def</span> <span class="tok-fn">quicksort</span>(lst):
-    <span class="tok-keyword">if</span> <span class="tok-fn">len</span>(lst) <= <span class="tok-num">1</span>:
-        <span class="tok-keyword">return</span> lst
-    pivot = lst[<span class="tok-num">0</span>]
-    less = [x <span class="tok-keyword">for</span> x <span class="tok-keyword">in</span> lst[<span class="tok-num">1</span>:]
-            <span class="tok-keyword">if</span> x <= pivot]
-    greater = [x <span class="tok-keyword">for</span> x <span class="tok-keyword">in</span> lst[<span class="tok-num">1</span>:]
-               <span class="tok-keyword">if</span> x > pivot]
-    <span class="tok-keyword">return</span> quicksort(less) + [pivot] \
-           + quicksort(greater)</pre>
+            <pre><span class="tok-keyword">def</span> <span class="tok-fn">quicksort</span>(xs):
+    <span class="tok-keyword">if not</span> xs:
+        <span class="tok-keyword">return</span> []
+    pivot = xs[<span class="tok-num">0</span>]
+    rest = xs[<span class="tok-num">1</span>:]
+    lo = [x <span class="tok-keyword">for</span> x <span class="tok-keyword">in</span> rest <span class="tok-keyword">if</span> x &lt; pivot]
+    hi = [x <span class="tok-keyword">for</span> x <span class="tok-keyword">in</span> rest <span class="tok-keyword">if</span> x >= pivot]
+    <span class="tok-keyword">return</span> quicksort(lo) + [pivot] \
+           + quicksort(hi)</pre>
         </div>
         <div class="code-block">
             <div class="code-header">
                 <span class="code-lang">Tengwar</span>
-                <span class="code-tokens">~18 tokens</span>
+                <span class="code-tokens">9 lines</span>
             </div>
-            <pre><span class="tok-comment">;; quicksort in Tengwar</span>
-(<span class="tok-keyword">:=</span> qsort (<span class="tok-symbol">↺</span> self (<span class="tok-symbol">λ</span> <span class="tok-param">#v</span>
-  (<span class="tok-keyword">?</span> (<span class="tok-fn">&lt;=</span> (<span class="tok-fn">len</span> <span class="tok-param">#v</span>) <span class="tok-num">1</span>) <span class="tok-param">#v</span>
+            <pre>(<span class="tok-symbol">↺</span> qsort (<span class="tok-symbol">λ</span> xs
+  (<span class="tok-keyword">?</span> (<span class="tok-fn">empty?</span> xs) <span class="tok-symbol">⟦⟧</span>
     (<span class="tok-keyword">&gt;&gt;</span>
-      (<span class="tok-fn">head</span> <span class="tok-param">#v</span>) <span class="tok-symbol">→</span> <span class="tok-param">#p</span>
-      (<span class="tok-fn">tail</span> <span class="tok-param">#v</span>) <span class="tok-symbol">→</span> <span class="tok-param">#rest</span>
-      (<span class="tok-fn">concat</span>
-        (<span class="tok-fn">self</span> (<span class="tok-fn">filter</span>
-          (<span class="tok-symbol">λ</span> <span class="tok-param">#x</span> (<span class="tok-fn">&lt;=</span> <span class="tok-param">#x</span> <span class="tok-param">#p</span>))
-          <span class="tok-param">#rest</span>))
-        (<span class="tok-fn">vec</span> <span class="tok-param">#p</span>)
-        (<span class="tok-fn">self</span> (<span class="tok-fn">filter</span>
-          (<span class="tok-symbol">λ</span> <span class="tok-param">#x</span> (<span class="tok-fn">&gt;</span> <span class="tok-param">#x</span> <span class="tok-param">#p</span>))
-          <span class="tok-param">#rest</span>))))))))</pre>
+      (<span class="tok-fn">head</span> xs) <span class="tok-symbol">→</span> pivot
+      (<span class="tok-fn">tail</span> xs) <span class="tok-symbol">→</span> rest
+      (<span class="tok-fn">filter</span> <span class="tok-symbol">{</span><span class="tok-fn">&lt;</span> _ pivot<span class="tok-symbol">}</span> rest) <span class="tok-symbol">→</span> lo
+      (<span class="tok-fn">filter</span> <span class="tok-symbol">{</span><span class="tok-fn">&gt;=</span> _ pivot<span class="tok-symbol">}</span> rest) <span class="tok-symbol">→</span> hi
+      (<span class="tok-fn">concat</span> (<span class="tok-fn">concat</span> (qsort lo) <span class="tok-symbol">⟦</span>pivot<span class="tok-symbol">⟧</span>)
+        (qsort hi))))))</pre>
         </div>
     </div>
 </section>
@@ -734,7 +728,7 @@
         </div>
         <div class="principle">
             <h3>Density Over Readability</h3>
-            <p>A single Tengwar expression fits more computation into fewer tokens than any existing language. When your context window is the bottleneck, density is survival.</p>
+            <p>Tengwar is more compact than Python for data pipeline code — filtering, mapping, sorting, field extraction. When your AI agent is generating code, structural regularity and zero ambiguity matter more than brevity alone.</p>
         </div>
         <div class="principle">
             <h3>Trust Nothing, Prove Everything</h3>
@@ -759,8 +753,8 @@
             <span style="color: var(--gold);">tengwar</span><span style="color: var(--text-dim);">›</span> <span class="cmd">(+ 40 2)</span><br>
             <span style="color: var(--text-secondary);">42</span><br>
             <br>
-            <span style="color: var(--gold);">tengwar</span><span style="color: var(--text-dim);">›</span> <span class="cmd">((λ #x (* #x #x)) 7)</span><br>
-            <span style="color: var(--text-secondary);">49</span><br>
+            <span style="color: var(--gold);">tengwar</span><span style="color: var(--text-dim);">›</span> <span class="cmd">(map {* _ _} ⟦1 2 3 4 5⟧)</span><br>
+            <span style="color: var(--text-secondary);">⟦1 4 9 16 25⟧</span><br>
             <br>
             <span style="color: var(--gold);">tengwar</span><span style="color: var(--text-dim);">›</span> <span class="cmd">(∥ (+ 1 2) (* 3 4) (- 10 5))</span><br>
             <span style="color: var(--text-secondary);">⟨3, 12, 5⟩</span>
@@ -772,7 +766,7 @@
     <div class="logo">TENGWAR</div>
     <p>
         The symbolic language forged for machine intelligence.<br>
-        <a href="https://github.com/tengwar-lang/tengwar" target="_blank">GitHub</a> ·
+        <a href="https://github.com/galcock/tengwar" target="_blank">GitHub</a> ·
         <a href="https://tengwar.ai" target="_blank">tengwar.ai</a> ·
         File extension: <code style="font-family: 'JetBrains Mono', monospace; font-size: 0.85rem; color: var(--gold-dim);">.tw</code>
     </p>
