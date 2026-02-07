@@ -399,12 +399,12 @@ def _eval_all(code):
     return results, elapsed
 `);
         tengwarReady = true;
-        statusEl.textContent = 'Ready — v0.3.7';
+        statusEl.textContent = 'Ready — v0.3.8';
         statusEl.className = 'status ready';
         document.getElementById('runBtn').disabled = false;
 
         // Auto-run the default code
-        addOutput('info', ';; Tengwar v0.3.7 loaded — type code and press Ctrl+Enter');
+        addOutput('info', ';; Tengwar v0.3.8 loaded — type code and press Ctrl+Enter');
         addOutput('dim', `;; ${(await pyodide.runPythonAsync('len(_interp.global_env.bindings)')).toString()} builtins available`);
 
     } catch(e) {

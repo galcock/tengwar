@@ -1731,7 +1731,10 @@ class Interpreter:
                     args = result.args
                     continue
                 return result
-            raise RuntimeError_(f"Cannot call {type(fn).__name__}")
+            # Zero-arg "call" on non-function: return the value (common AI model pattern)
+            if not args:
+                return fn
+            raise RuntimeError_(f"Cannot call {type(fn).__name__} — did you mean to use it as a value without parentheses?")
 
     def _get_identifier_name(self, node: ASTNode) -> str:
         if isinstance(node, Symbol): return node.name
