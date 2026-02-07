@@ -677,6 +677,21 @@ class Interpreter:
         return TengwarVector(result)
 
     def _builtin_reduce(self, args):
+        if len(args) < 2:
+            raise RuntimeError_("reduce requires at least 2 arguments: (reduce fn vec) or (reduce fn init vec)")
+        if len(args) == 2:
+            # (reduce fn vec) — no init, use first element
+            fn, seq = args[0], args[1]
+            if isinstance(seq, TengwarLazy):
+                raise RuntimeError_("reduce on infinite lazy sequence would never terminate; use take first")
+            if not isinstance(seq, TengwarVector):
+                raise RuntimeError_("reduce requires a vector")
+            if not seq.elements:
+                raise RuntimeError_("reduce on empty vector with no initial value")
+            acc = seq.elements[0]
+            for e in seq.elements[1:]:
+                acc = self._call_function(fn, [acc, e])
+            return acc
         fn, init, seq = args[0], args[1], args[2]
         if isinstance(seq, TengwarLazy):
             raise RuntimeError_("reduce on infinite lazy sequence would never terminate; use take first")
@@ -881,6 +896,13 @@ class Interpreter:
         return TengwarFloat(total) if use_float else TengwarInt(total)
 
     def _builtin_count(self, args):
+        if len(args) == 1:
+            # (count vec) — return length
+            v = args[0]
+            if isinstance(v, TengwarVector): return TengwarInt(len(v.elements))
+            if isinstance(v, TengwarStr): return TengwarInt(len(v.value))
+            if isinstance(v, TengwarDict): return TengwarInt(len(v.data))
+            raise RuntimeError_("count requires a vector, string, or dict")
         fn, vec = args[0], args[1]
         if not isinstance(vec, TengwarVector):
             raise RuntimeError_("count requires a vector")
