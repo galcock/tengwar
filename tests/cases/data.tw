@@ -1,0 +1,66 @@
+import json
+import random
+import copy
+import string
+import sys
+from typing import Any
+data = json.loads('{"users": [{"name": "Ann", "age": 30, "tags": ["a", "b"]}, {"name": "Bo", "age": 25, "tags": []}], "ok": true, "x": null, "f": 1.5}')
+print(data["users"][0]["name"], len(data["users"]), data["ok"], data["x"], data["f"])
+print([u["name"] for u in data["users"] if u["age"] > 26])
+print(json.dumps({"a": [1, 2.0, None, True], "b": {"c": "q\"\n\u00e9"}}))
+print(json.dumps({"b": 1, "a": [1, {"z": []}]}, indent=2, sort_keys=True))
+random.seed(42)
+print(random.random(), random.randint(1, 100), random.choice([1, 2, 3]))
+xs = list(range(10))
+random.shuffle(xs)
+print(xs, random.sample(range(100), 3), random.uniform(1, 2))
+a = [[1, 2], [3]]
+b = copy.deepcopy(a)
+c = a[:]
+a[0].append(9)
+print(a, b, c)
+print(string.ascii_lowercase, string.digits)
+mixed = [1, "two", 3.5, None, True, [1], {"k": "v"}]
+for m in mixed:
+    if isinstance(m, bool):
+        print("bool", m)
+    elif isinstance(m, (int, float)):
+        print("num", m + 1)
+    elif isinstance(m, str):
+        print("str", m.upper())
+    elif m is None:
+        print("none")
+    else:
+        print("other", m)
+def flatten(x) -> list:
+    if isinstance(x, list):
+        out = []
+        for y in x:
+            out.extend(flatten(y))
+        return out
+    return [x]
+print(flatten([1, [2, [3, [4]]], 5]))
+def describe(cmd: list[str]) -> str:
+    match cmd:
+        case ["go", d]:
+            return "going " + d
+        case ["take", *items]:
+            return "taking " + ",".join(items)
+        case []:
+            return "nothing"
+        case _:
+            return "?"
+print(describe(["go", "north"]), describe(["take", "a", "b"]), describe([]), describe(["x"]))
+def kind(n: int) -> str:
+    match n:
+        case 0:
+            return "zero"
+        case 1 | 2:
+            return "small"
+        case k if k < 0:
+            return "neg"
+        case _:
+            return "big"
+print([kind(i) for i in [0, 1, 2, -5, 9]])
+total: Any = data["users"][0]["age"]
+print(total * 2, data["users"][1]["age"] < total)

@@ -1,0 +1,98 @@
+from functools import lru_cache, reduce, cache
+def add(a, b=10, *, scale=1):
+    return (a + b) * scale
+print(add(1), add(1, 2), add(1, b=3), add(1, scale=2), add(b=1, a=2))
+def total(*nums):
+    t = 0
+    for n in nums:
+        t += n
+    return t
+print(total(), total(1, 2, 3), total(*[4, 5]))
+def outer(n):
+    count = 0
+    def inc(k):
+        nonlocal count
+        count += k
+        return count
+    inc(n)
+    inc(n)
+    return count
+print(outer(5))
+def make_adder(n: int):
+    return lambda x: x + n
+add5 = make_adder(5)
+print(add5(3), (lambda a, b: a * b)(3, 4))
+@lru_cache(maxsize=None)
+def fib(n: int) -> int:
+    return n if n < 2 else fib(n - 1) + fib(n - 2)
+print(fib(80))
+def permute(xs: list[int]) -> list[list[int]]:
+    out = []
+    def go(path, used):
+        if len(path) == len(xs):
+            out.append(path[:])
+            return
+        for i in range(len(xs)):
+            if i in used:
+                continue
+            path.append(xs[i])
+            used.add(i)
+            go(path, used)
+            used.remove(i)
+            path.pop()
+    go([], set())
+    return out
+print(permute([1, 2, 3]))
+def islands(grid: list[list[str]]) -> int:
+    rows, cols = len(grid), len(grid[0])
+    seen = set()
+    def dfs(r, c):
+        if r < 0 or c < 0 or r >= rows or c >= cols or (r, c) in seen or grid[r][c] == "0":
+            return
+        seen.add((r, c))
+        for dr, dc in [(0, 1), (1, 0), (0, -1), (-1, 0)]:
+            dfs(r + dr, c + dc)
+    n = 0
+    for r in range(rows):
+        for c in range(cols):
+            if grid[r][c] == "1" and (r, c) not in seen:
+                n += 1
+                dfs(r, c)
+    return n
+print(islands([list("11000"), list("11000"), list("00100"), list("00011")]))
+print(reduce(lambda a, b: a * b, [1, 2, 3, 4]), reduce(lambda a, b: a + b, [[1], [2]], []))
+def apply(f, x):
+    return f(x)
+print(apply(len, "four"), apply(lambda s: s + "!", "hi"), apply(abs, -3))
+def is_even(n):
+    return True if n == 0 else is_odd(n - 1)
+def is_odd(n):
+    return False if n == 0 else is_even(n - 1)
+print(is_even(10), is_odd(7))
+counter = 0
+def bump():
+    global counter
+    counter += 1
+bump()
+bump()
+print(counter)
+fs = [lambda x, k=k: x * k for k in range(3)]
+print([f(10) for f in fs])
+def early(n: int) -> str:
+    if n > 0:
+        return "pos"
+    elif n < 0:
+        return "neg"
+    return "zero"
+print(early(1), early(-1), early(0))
+def nothing():
+    pass
+print(nothing())
+@cache
+def ways(r: int, c: int) -> int:
+    if r == 0 or c == 0:
+        return 1
+    return ways(r - 1, c) + ways(r, c - 1)
+print(ways(10, 10))
+compose = lambda f, g: lambda x: f(g(x))
+print(compose(lambda x: x + 1, lambda x: x * 2)(5))

@@ -1,0 +1,149 @@
+def itertools__accumulate(xs, func=None, initial=None):
+    out = []
+    if initial is not None:
+        out.append(initial)
+    for x in xs:
+        if not out:
+            out.append(x)
+        elif func is None:
+            out.append(out[-1] + x)
+        else:
+            out.append(func(out[-1], x))
+    return out
+
+def itertools__chain(*its):
+    out = []
+    for it in its:
+        out.extend(it)
+    return out
+
+def itertools__chain_from_iterable(its):
+    out = []
+    for it in its:
+        out.extend(it)
+    return out
+
+def itertools__pairwise(xs):
+    xs = list(xs)
+    return [(xs[i], xs[i + 1]) for i in range(len(xs) - 1)]
+
+def itertools__islice(xs, a, b=None, step=1):
+    ys = list(xs)
+    if b is None:
+        return ys[:a]
+    return ys[a:b:step]
+
+def itertools__repeat(x, n):
+    return [x for _ in range(n)]
+
+def itertools__takewhile(f, xs):
+    out = []
+    for x in xs:
+        if not f(x):
+            break
+        out.append(x)
+    return out
+
+def itertools__dropwhile(f, xs):
+    out = []
+    on = False
+    for x in xs:
+        if not on and not f(x):
+            on = True
+        if on:
+            out.append(x)
+    return out
+
+def itertools__combinations(xs, r):
+    pool = list(xs)
+    n = len(pool)
+    out = []
+    if r > n:
+        return out
+    ix = list(range(r))
+    out.append(tuple([pool[i] for i in ix]))
+    while True:
+        i = r - 1
+        while i >= 0 and ix[i] == i + n - r:
+            i -= 1
+        if i < 0:
+            return out
+        ix[i] += 1
+        for j in range(i + 1, r):
+            ix[j] = ix[j - 1] + 1
+        out.append(tuple([pool[i] for i in ix]))
+
+def itertools__combinations_with_replacement(xs, r):
+    pool = list(xs)
+    n = len(pool)
+    out = []
+    if n == 0 and r > 0:
+        return out
+    ix = [0] * r
+    out.append(tuple([pool[i] for i in ix]))
+    while True:
+        i = r - 1
+        while i >= 0 and ix[i] == n - 1:
+            i -= 1
+        if i < 0:
+            return out
+        v = ix[i] + 1
+        for j in range(i, r):
+            ix[j] = v
+        out.append(tuple([pool[i] for i in ix]))
+
+def itertools__permutations(xs, r=-1):
+    pool = list(xs)
+    n = len(pool)
+    if r < 0:
+        r = n
+    out = []
+    if r > n:
+        return out
+    ix = list(range(n))
+    cy = list(range(n, n - r, -1))
+    out.append(tuple([pool[i] for i in ix[:r]]))
+    while n:
+        i = r - 1
+        while i >= 0:
+            cy[i] -= 1
+            if cy[i] == 0:
+                t = ix[i]
+                for j in range(i, n - 1):
+                    ix[j] = ix[j + 1]
+                ix[n - 1] = t
+                cy[i] = n - i
+                i -= 1
+            else:
+                j = n - cy[i]
+                t = ix[i]
+                ix[i] = ix[j]
+                ix[j] = t
+                out.append(tuple([pool[k] for k in ix[:r]]))
+                break
+        if i < 0:
+            return out
+    return out
+
+def itertools__product(*its, repeat=1):
+    out = [()]
+    pools = [list(p) for p in its]
+    for _ in range(repeat):
+        for pool in pools:
+            out = [(*t, x) for t in out for x in pool]
+    return out
+
+def itertools__groupby(xs, key=None):
+    out = []
+    for x in xs:
+        k = x if key is None else key(x)
+        if out and out[-1][0] == k:
+            out[-1][1].append(x)
+        else:
+            out.append((k, [x]))
+    return out
+
+def itertools__zip_longest(a, b, fillvalue=None):
+    a = list(a)
+    b = list(b)
+    return [(a[i] if i < len(a) else fillvalue, b[i] if i < len(b) else fillvalue) for i in range(max(len(a), len(b)))]

@@ -1,0 +1,113 @@
+import heapq
+import math
+from bisect import bisect_left, insort
+from itertools import permutations, combinations, accumulate, product, chain, groupby
+def dijkstra(g: dict[str, list[tuple[str, int]]], src: str) -> dict[str, int]:
+    dist = {src: 0}
+    pq = [(0, src)]
+    while pq:
+        d, u = heapq.heappop(pq)
+        if d > dist.get(u, math.inf):
+            continue
+        for v, w in g.get(u, []):
+            nd = d + w
+            if nd < dist.get(v, math.inf):
+                dist[v] = nd
+                heapq.heappush(pq, (nd, v))
+    return dist
+print(dijkstra({"a": [("b", 1), ("c", 4)], "b": [("c", 2)]}, "a"))
+def sieve(n: int) -> list[int]:
+    ok = [True] * (n + 1)
+    ok[0] = ok[1] = False
+    for i in range(2, int(n ** 0.5) + 1):
+        if ok[i]:
+            for j in range(i * i, n + 1, i):
+                ok[j] = False
+    return [i for i, p in enumerate(ok) if p]
+print(sieve(50))
+def lcs(a: str, b: str) -> int:
+    dp = [[0] * (len(b) + 1) for _ in range(len(a) + 1)]
+    for i in range(1, len(a) + 1):
+        for j in range(1, len(b) + 1):
+            if a[i - 1] == b[j - 1]:
+                dp[i][j] = dp[i - 1][j - 1] + 1
+            else:
+                dp[i][j] = max(dp[i - 1][j], dp[i][j - 1])
+    return dp[-1][-1]
+print(lcs("AGGTAB", "GXTXAYB"))
+print(list(permutations([1, 2, 3])), list(combinations("abc", 2)), list(accumulate([1, 2, 3])))
+print(list(product([1, 2], "ab")), list(chain([1], [2, 3])), [(k, list(g)) for k, g in groupby("aabbc")])
+xs = [1, 3, 5]
+insort(xs, 4)
+print(xs, bisect_left(xs, 4), math.gcd(12, 18), math.sqrt(16), math.floor(-2.5), math.ceil(2.1), math.factorial(20), math.comb(10, 3))
+print(math.pi, math.log(math.e), math.sin(0.5), math.hypot(3, 4), math.isclose(0.1 + 0.2, 0.3), math.log2(8), math.log10(1000), math.isqrt(99))
+def quicksort(xs):
+    if len(xs) <= 1:
+        return xs
+    p = xs[len(xs) // 2]
+    return quicksort([x for x in xs if x < p]) + [x for x in xs if x == p] + quicksort([x for x in xs if x > p])
+print(quicksort([3, 6, 1, 8, 2, 9, 2]), quicksort(["b", "a"]))
+def two_sum(nums: list[int], target: int) -> tuple[int, int] | None:
+    seen: dict[int, int] = {}
+    for i, n in enumerate(nums):
+        if target - n in seen:
+            return (seen[target - n], i)
+        seen[n] = i
+    return None
+print(two_sum([2, 7, 11, 15], 9), two_sum([1], 5))
+h = [5, 2, 8, 1]
+heapq.heapify(h)
+print([heapq.heappop(h) for _ in range(len(h))], heapq.nlargest(2, [1, 5, 3]), heapq.nsmallest(2, [4, 1, 3]))
+def nqueens(n: int) -> int:
+    def place(r, cols, d1, d2):
+        if r == n:
+            return 1
+        t = 0
+        for c in range(n):
+            if c in cols or r + c in d1 or r - c in d2:
+                continue
+            t += place(r + 1, cols | {c}, d1 | {r + c}, d2 | {r - c})
+        return t
+    return place(0, set(), set(), set())
+print(nqueens(6))
+class UF:
+    def __init__(self, n: int):
+        self.p = list(range(n))
+        self.sz = [1] * n
+    def find(self, x: int) -> int:
+        while self.p[x] != x:
+            self.p[x] = self.p[self.p[x]]
+            x = self.p[x]
+        return x
+    def union(self, a: int, b: int) -> bool:
+        a, b = self.find(a), self.find(b)
+        if a == b:
+            return False
+        if self.sz[a] < self.sz[b]:
+            a, b = b, a
+        self.p[b] = a
+        self.sz[a] += self.sz[b]
+        return True
+u = UF(5)
+print(u.union(0, 1), u.union(1, 0), u.find(1) == u.find(0), u.sz)
+def trie():
+    root = {}
+    for w in ["to", "tea"]:
+        node = root
+        for ch in w:
+            node = node.setdefault(ch, {})
+        node["$"] = {}
+    return root
+print(trie())
+def matmul(a: list[list[float]], b: list[list[float]]) -> list[list[float]]:
+    return [[sum(x * y for x, y in zip(r, c)) for c in zip(*b)] for r in a]
+print(matmul([[1.0, 2.0], [3.0, 4.0]], [[5.0, 6.0], [7.0, 8.0]]))
+intervals = [[1, 3], [2, 6], [8, 10]]
+intervals.sort(key=lambda x: x[0])
+merged = [intervals[0]]
+for s, e in intervals[1:]:
+    if s <= merged[-1][1]:
+        merged[-1][1] = max(merged[-1][1], e)
+    else:
+        merged.append([s, e])
+print(merged)

@@ -1,0 +1,30 @@
+def statistics__mean(xs):
+    n = len(xs)
+    if n < 1:
+        raise ValueError("mean requires at least one data point")
+    return sum(xs) / n
+
+def statistics__median(xs):
+    s = sorted(xs)
+    n = len(s)
+    if n == 0:
+        raise ValueError("no median for empty data")
+    if n % 2 == 1:
+        return s[n // 2] / 1
+    return (s[n // 2 - 1] + s[n // 2]) / 2
+
+def statistics__pvariance(xs):
+    m = statistics__mean(xs)
+    return sum([(x - m) ** 2 for x in xs]) / len(xs)
+
+def statistics__variance(xs):
+    if len(xs) < 2:
+        raise ValueError("variance requires at least two data points")
+    m = statistics__mean(xs)
+    return sum([(x - m) ** 2 for x in xs]) / (len(xs) - 1)
+
+def statistics__pstdev(xs):
+    return math.sqrt(statistics__pvariance(xs))
+
+def statistics__stdev(xs):
+    return math.sqrt(statistics__variance(xs))

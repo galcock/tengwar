@@ -1,0 +1,40 @@
+[package]
+name = "tengwar"
+version = "1.0.0-alpha.1"
+edition = "2021"
+description = "The programming language for AI: write what models already know, get checked, native-speed code."
+license = "MIT"
+repository = "https://github.com/galcock/tengwar"
+homepage = "https://www.tengwar.ai"
+
+[lib]
+crate-type = ["rlib", "cdylib"]
+
+[[bin]]
+name = "tengwar"
+path = "src/main.rs"
+
+[dependencies]
+num-bigint = "0.5"
+num-traits = "0.2"
+num-integer = "0.1"
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+cranelift-codegen = "0.134"
+cranelift-frontend = "0.134"
+cranelift-module = "0.134"
+cranelift-jit = "0.134"
+cranelift-native = "0.134"
+libc = "0.2"
+
+[build-dependencies]
+cc = "1"
+
+[profile.release]
+opt-level = 3
+debug = false
+panic = "abort"
+codegen-units = 4
+
+[profile.dev]
+opt-level = 1

@@ -1,0 +1,148 @@
+from dataclasses import dataclass, field
+from enum import Enum
+from typing import Optional
+class Animal:
+    count = 0
+    def __init__(self, name: str):
+        self.name = name
+        Animal.count += 1
+    def speak(self) -> str:
+        return "..."
+    def __str__(self):
+        return f"{self.name} says {self.speak()}"
+class Dog(Animal):
+    def __init__(self, name: str, tricks: int = 0):
+        super().__init__(name)
+        self.tricks = tricks
+    def speak(self) -> str:
+        return "woof"
+class Puppy(Dog):
+    def speak(self) -> str:
+        return super().speak() + "!"
+zoo = [Animal("Cat"), Dog("Rex", 3), Puppy("Bit")]
+for a in zoo:
+    print(a)
+print(Animal.count, isinstance(zoo[1], Animal), isinstance(zoo[0], Dog), zoo[1].name)
+@dataclass
+class Point:
+    x: int
+    y: int = 0
+    tags: list[str] = field(default_factory=list)
+    def dist(self) -> float:
+        return (self.x ** 2 + self.y ** 2) ** 0.5
+p = Point(3, 4)
+p.tags.append("a")
+print(p, p.dist(), Point(1) == Point(1), Point(1, 2).tags)
+@dataclass(frozen=True, order=True)
+class Ver:
+    major: int
+    minor: int
+print(sorted([Ver(2, 0), Ver(1, 5)]), Ver(1, 0) < Ver(1, 1), {Ver(1, 1): "x"}[Ver(1, 1)])
+class Vec:
+    def __init__(self, x, y):
+        self.x, self.y = x, y
+    def __add__(self, o):
+        return Vec(self.x + o.x, self.y + o.y)
+    def __mul__(self, k):
+        return Vec(self.x * k, self.y * k)
+    def __eq__(self, o):
+        return self.x == o.x and self.y == o.y
+    def __repr__(self):
+        return f"Vec({self.x}, {self.y})"
+    def __len__(self):
+        return 2
+    def __getitem__(self, i):
+        return self.x if i == 0 else self.y
+v = Vec(1, 2) + Vec(3, 4) * 2
+print(v, v == Vec(7, 10), len(v), v[0], [v])
+class Color(Enum):
+    RED = 1
+    GREEN = 2
+print(Color.RED, Color.RED.name, Color.GREEN.value, Color.RED == Color.RED, Color(2), [c.name for c in Color])
+class Node:
+    def __init__(self, val: int, next: Optional["Node"] = None):
+        self.val = val
+        self.next = next
+def build(xs):
+    head = None
+    for x in reversed(xs):
+        head = Node(x, head)
+    return head
+def rev(n: Optional[Node]) -> Optional[Node]:
+    prev = None
+    while n:
+        n.next, prev, n = prev, n, n.next
+    return prev
+n = rev(build([1, 2, 3]))
+while n is not None:
+    print(n.val, end="->")
+    n = n.next
+print("end")
+class Tree:
+    def __init__(self, v: int):
+        self.v = v
+        self.left: Tree | None = None
+        self.right: Tree | None = None
+    def insert(self, v: int) -> None:
+        if v < self.v:
+            if self.left is None:
+                self.left = Tree(v)
+            else:
+                self.left.insert(v)
+        else:
+            if self.right is None:
+                self.right = Tree(v)
+            else:
+                self.right.insert(v)
+    def walk(self) -> list[int]:
+        out = []
+        if self.left:
+            out += self.left.walk()
+        out.append(self.v)
+        if self.right:
+            out += self.right.walk()
+        return out
+t = Tree(5)
+for v in [3, 8, 1, 4, 9]:
+    t.insert(v)
+print(t.walk())
+class Stack:
+    def __init__(self):
+        self.items = []
+    def push(self, x):
+        self.items.append(x)
+    def pop(self):
+        if not self.items:
+            raise IndexError("empty")
+        return self.items.pop()
+    @property
+    def size(self) -> int:
+        return len(self.items)
+    @staticmethod
+    def of(xs):
+        s = Stack()
+        for x in xs:
+            s.push(x)
+        return s
+s = Stack.of([1, 2, 3])
+print(s.pop(), s.size)
+class Temp:
+    unit = "C"
+    @classmethod
+    def label(cls) -> str:
+        return "deg " + cls.unit
+print(Temp.label(), Temp().unit)
+@dataclass
+class Circle:
+    r: float
+@dataclass
+class Rect:
+    w: float
+    h: float
+def area(s: Circle | Rect) -> float:
+    match s:
+        case Circle(r):
+            return 3 * r * r
+        case Rect(w, h):
+            return w * h
+print(area(Circle(2.0)), area(Rect(2.0, 3.5)))

@@ -1,0 +1,12 @@
+def functools___fold(f, xs, acc):
+    for x in xs:
+        acc = f(acc, x)
+    return acc
+
+def functools___fold1(f, xs):
+    if not xs:
+        raise TypeError("reduce() of empty iterable with no initial value")
+    acc = xs[0]
+    for i in range(1, len(xs)):
+        acc = f(acc, xs[i])
+    return acc

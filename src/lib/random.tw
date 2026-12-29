@@ -1,0 +1,58 @@
+def random___below(n: int) -> int:
+    k = n.bit_length()
+    r = random.getrandbits(k)
+    while r >= n:
+        r = random.getrandbits(k)
+    return r
+
+def random__randrange(a: int, b: int | None = None, step: int = 1) -> int:
+    if b is None:
+        if a <= 0:
+            raise ValueError("empty range for randrange()")
+        return random___below(a)
+    n = (b - a + step - (1 if step > 0 else -1)) // step
+    if n <= 0:
+        raise ValueError("empty range for randrange()")
+    return a + step * random___below(n)
+
+def random__randint(a: int, b: int) -> int:
+    return random__randrange(a, b + 1)
+
+def random__uniform(a: float, b: float) -> float:
+    return a + (b - a) * random.random()
+
+def random__choice(xs):
+    if not len(xs):
+        raise IndexError("Cannot choose from an empty sequence")
+    return xs[random___below(len(xs))]
+
+def random__shuffle(xs):
+    for i in range(len(xs) - 1, 0, -1):
+        j = random___below(i + 1)
+        t = xs[i]
+        xs[i] = xs[j]
+        xs[j] = t
+
+def random__sample(xs, k: int):
+    pool = list(xs)
+    n = len(pool)
+    if k < 0 or k > n:
+        raise ValueError("Sample larger than population or is negative")
+    size = 21
+    if k > 5:
+        size += 4 ** math.ceil(math.log(k * 3, 4))
+    out = []
+    if n <= size:
+        for i in range(k):
+            j = random___below(n - i)
+            out.append(pool[j])
+            pool[j] = pool[n - i - 1]
+    else:
+        seen = set()
+        for i in range(k):
+            j = random___below(n)
+            while j in seen:
+                j = random___below(n)
+            seen.add(j)
+            out.append(pool[j])
+    return out

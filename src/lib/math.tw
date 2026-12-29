@@ -1,0 +1,82 @@
+def math__gcd(*xs: int) -> int:
+    g = 0
+    for x in xs:
+        a = abs(x)
+        while a:
+            g, a = a, g % a
+    return g
+
+def math__lcm(*xs: int) -> int:
+    r = 1
+    for x in xs:
+        if x == 0:
+            return 0
+        r = abs(r * x) // math__gcd(r, x)
+    return r
+
+def math__factorial(n: int) -> int:
+    if n < 0:
+        raise ValueError("factorial() not defined for negative values")
+    r = 1
+    for i in range(2, n + 1):
+        r *= i
+    return r
+
+def math__comb(n: int, k: int) -> int:
+    if n < 0 or k < 0:
+        raise ValueError("n must be a non-negative integer" if n < 0 else "k must be a non-negative integer")
+    if k > n:
+        return 0
+    k = min(k, n - k)
+    r = 1
+    for i in range(k):
+        r = r * (n - i) // (i + 1)
+    return r
+
+def math__perm(n: int, k: int = -1) -> int:
+    if k < 0:
+        k = n
+    if k > n:
+        return 0
+    r = 1
+    for i in range(k):
+        r *= n - i
+    return r
+
+def math__prod(xs, start=1):
+    r = start
+    for x in xs:
+        r *= x
+    return r
+
+def math__isqrt(n: int) -> int:
+    if n < 0:
+        raise ValueError("isqrt() argument must be nonnegative")
+    if n == 0:
+        return 0
+    x = 1 << ((n.bit_length() + 1) // 2)
+    while True:
+        y = (x + n // x) // 2
+        if y >= x:
+            return x
+        x = y
+
+def math__isclose(a: float, b: float, rel_tol: float = 1e-09, abs_tol: float = 0.0) -> bool:
+    if a == b:
+        return True
+    if math.isinf(a) or math.isinf(b):
+        return False
+    d = abs(a - b)
+    return d <= rel_tol * abs(b) or d <= rel_tol * abs(a) or d <= abs_tol
+
+def math__dist(p, q) -> float:
+    t = 0.0
+    for a, b in zip(p, q):
+        t += (a - b) * (a - b)
+    return math.sqrt(t)
+
+def math__degrees(x: float) -> float:
+    return x * (180.0 / math.pi)
+
+def math__radians(x: float) -> float:
+    return x * (math.pi / 180.0)

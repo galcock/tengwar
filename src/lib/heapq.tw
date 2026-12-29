@@ -1,0 +1,65 @@
+def heapq___down(h, start, pos):
+    x = h[pos]
+    while pos > start:
+        up = (pos - 1) >> 1
+        p = h[up]
+        if x < p:
+            h[pos] = p
+            pos = up
+            continue
+        break
+    h[pos] = x
+
+def heapq___up(h, pos):
+    end = len(h)
+    start = pos
+    x = h[pos]
+    kid = 2 * pos + 1
+    while kid < end:
+        r = kid + 1
+        if r < end and not h[kid] < h[r]:
+            kid = r
+        h[pos] = h[kid]
+        pos = kid
+        kid = 2 * pos + 1
+    h[pos] = x
+    heapq___down(h, start, pos)
+
+def heapq__heappush(h, x):
+    h.append(x)
+    heapq___down(h, 0, len(h) - 1)
+
+def heapq__heappop(h):
+    if not h:
+        raise IndexError("index out of range")
+    last = h.pop()
+    if h:
+        top = h[0]
+        h[0] = last
+        heapq___up(h, 0)
+        return top
+    return last
+
+def heapq__heapify(h):
+    for i in range(len(h) // 2 - 1, -1, -1):
+        heapq___up(h, i)
+
+def heapq__heapreplace(h, x):
+    top = h[0]
+    h[0] = x
+    heapq___up(h, 0)
+    return top
+
+def heapq__heappushpop(h, x):
+    if h and h[0] < x:
+        top = h[0]
+        h[0] = x
+        heapq___up(h, 0)
+        return top
+    return x
+
+def heapq__nsmallest(n, xs, key=None):
+    return sorted(xs, key=key)[:max(n, 0)]
+
+def heapq__nlargest(n, xs, key=None):
+    return sorted(xs, key=key, reverse=True)[:max(n, 0)]

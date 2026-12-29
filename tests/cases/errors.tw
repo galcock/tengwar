@@ -1,0 +1,79 @@
+class BankError(Exception):
+    pass
+class Low(BankError):
+    def __init__(self, need: int):
+        super().__init__(f"need {need} more")
+        self.need = need
+def withdraw(bal: int, amt: int) -> int:
+    if amt < 0:
+        raise ValueError("negative")
+    if amt > bal:
+        raise Low(amt - bal)
+    return bal - amt
+for amt in [5, 50, -1]:
+    try:
+        print(withdraw(10, amt))
+    except Low as e:
+        print("low", e, e.need)
+    except (ValueError, KeyError) as e:
+        print("bad", e)
+    else:
+        print("fine")
+    finally:
+        print("--")
+def safe_div(a, b):
+    try:
+        return a / b
+    except ZeroDivisionError:
+        return None
+    finally:
+        print("div", end=" ")
+print(safe_div(1, 2), safe_div(1, 0))
+for f in [lambda: [1][5], lambda: {"a": 1}["b"], lambda: int("x"), lambda: 1 // 0, lambda: [].pop(), lambda: "abc".index("z")]:
+    try:
+        print(f())
+    except Exception as e:
+        print(type(e).__name__, e)
+def nested():
+    try:
+        try:
+            raise KeyError("inner")
+        except ValueError:
+            print("no")
+        finally:
+            print("cleanup")
+    except KeyError as e:
+        print("got", e)
+        raise RuntimeError("outer")
+try:
+    nested()
+except RuntimeError as e:
+    print(e)
+try:
+    assert 1 == 2, "math"
+except AssertionError as e:
+    print("assert", e)
+i = 0
+while True:
+    try:
+        i += 1
+        if i < 3:
+            continue
+        if i == 5:
+            break
+        print("i", i)
+    finally:
+        print("f", i)
+try:
+    raise BankError("a", 1)
+except BankError as e:
+    print(e, e.args, repr(e))
+def loop():
+    for k in range(5):
+        try:
+            if k == 2:
+                return k
+        except Exception:
+            pass
+    return -1
+print(loop())
