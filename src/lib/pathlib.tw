@@ -1,0 +1,243 @@
+class pathlib__PurePath:
+    def __init__(self, *parts):
+        p = ""
+        for x in parts:
+            x = str(x)
+            p = x if x.startswith("/") else p + "/" + x if p and not p.endswith("/") else p + x
+        root = "/" if p.startswith("/") else ""
+        self._p = root + "/".join([x for x in p.split("/") if x and x != "."])
+
+    def __str__(self):
+        return self._p or "."
+
+    def __fspath__(self):
+        return str(self)
+
+    def __repr__(self):
+        return f"{'PosixPath' if isinstance(self, pathlib__Path) else 'PurePosixPath'}({str(self)!r})"
+
+    def as_posix(self):
+        return str(self)
+
+    def __truediv__(self, o):
+        return type(self)(self._p, o)
+
+    def __rtruediv__(self, o):
+        return type(self)(o, self._p)
+
+    def joinpath(self, *o):
+        return type(self)(self._p, *o)
+
+    @property
+    def parts(self):
+        v = [x for x in self._p.split("/") if x]
+        return tuple(["/"] + v if self._p.startswith("/") else v)
+
+    @property
+    def root(self):
+        return "/" if self._p.startswith("/") else ""
+
+    @property
+    def anchor(self):
+        return self.root
+
+    @property
+    def name(self):
+        return self._p.rpartition("/")[2]
+
+    @property
+    def suffix(self):
+        n = self.name
+        i = n.rfind(".")
+        return n[i:] if 0 < i < len(n) - 1 else ""
+
+    @property
+    def suffixes(self):
+        n = self.name
+        return [] if n.endswith(".") else ["." + x for x in n.lstrip(".").split(".")[1:]]
+
+    @property
+    def stem(self):
+        n = self.name
+        s = self.suffix
+        return n[:len(n) - len(s)] if s else n
+
+    @property
+    def parent(self):
+        h, _, t = self._p.rpartition("/")
+        if not t:
+            return self
+        return type(self)(h or ("/" if self._p.startswith("/") else ""))
+
+    @property
+    def parents(self):
+        out = []
+        p = self
+        while str(p.parent) != str(p):
+            p = p.parent
+            out.append(p)
+        return tuple(out)
+
+    def is_absolute(self):
+        return self._p.startswith("/")
+
+    def with_name(self, n):
+        if not self.name:
+            raise ValueError(f"{self!r} has an empty name")
+        return type(self)(self.parent, n)
+
+    def with_suffix(self, s):
+        if s and (not s.startswith(".") or s == "."):
+            raise ValueError(f"Invalid suffix {s!r}")
+        return self.with_name(self.stem + s)
+
+    def with_stem(self, s):
+        return self.with_name(s + self.suffix)
+
+    def relative_to(self, o):
+        a, b = self.parts, type(self)(o).parts
+        if a[:len(b)] != b:
+            raise ValueError(f"{str(self)!r} is not in the subpath of {str(o)!r}")
+        return type(self)(*a[len(b):])
+
+    def is_relative_to(self, o):
+        b = type(self)(o).parts
+        return self.parts[:len(b)] == b
+
+    def match(self, pat):
+        a, b = self.parts, type(self)(pat).parts
+        if pat.startswith("/") and len(a) != len(b) or len(b) > len(a):
+            return False
+        return all(fnmatch__fnmatch(x, y) for x, y in zip(reversed(a), reversed(b)))
+
+    def __eq__(self, o):
+        return self._p == o._p if isinstance(o, pathlib__PurePath) else NotImplemented
+
+    def __lt__(self, o):
+        return self.parts < o.parts if isinstance(o, pathlib__PurePath) else NotImplemented
+
+    def __le__(self, o):
+        return self.parts <= o.parts if isinstance(o, pathlib__PurePath) else NotImplemented
+
+    def __gt__(self, o):
+        return self.parts > o.parts if isinstance(o, pathlib__PurePath) else NotImplemented
+
+    def __ge__(self, o):
+        return self.parts >= o.parts if isinstance(o, pathlib__PurePath) else NotImplemented
+
+    def __hash__(self):
+        return hash(self._p)
+
+class pathlib__PurePosixPath(pathlib__PurePath):
+    pass
+
+class pathlib__Path(pathlib__PurePath):
+    @classmethod
+    def cwd(cls):
+        return cls(os.getcwd())
+
+    @classmethod
+    def home(cls):
+        return cls(os.path.expanduser("~"))
+
+    def expanduser(self):
+        return type(self)(os.path.expanduser(str(self)))
+
+    def absolute(self):
+        return self if self.is_absolute() else type(self)(os.getcwd(), self._p)
+
+    def resolve(self, strict=False):
+        return type(self)(os.path.abspath(str(self)))
+
+    def exists(self):
+        return os.path.exists(str(self))
+
+    def is_file(self):
+        return os.path.isfile(str(self))
+
+    def is_dir(self):
+        return os.path.isdir(str(self))
+
+    def open(self, mode="r", buffering=-1, encoding=None, errors=None, newline=None):
+        return open(str(self), mode)
+
+    def read_text(self, encoding=None, errors=None):
+        with open(str(self)) as f:
+            return f.read()
+
+    def write_text(self, data, encoding=None, errors=None, newline=None):
+        if not isinstance(data, str):
+            raise TypeError(f"data must be str, not {type(data).__name__}")
+        with open(str(self), "w") as f:
+            return f.write(data)
+
+    def read_bytes(self):
+        with open(str(self), "rb") as f:
+            return f.read()
+
+    def write_bytes(self, data):
+        with open(str(self), "wb") as f:
+            return f.write(data)
+
+    def iterdir(self):
+        for n in os.listdir(str(self)):
+            yield self / n
+
+    def _under(self, parts, deep):
+        if not parts:
+            yield self
+            return
+        head, rest = parts[0], parts[1:]
+        if head == "**":
+            yield from self._under(rest, deep)
+            if self.is_dir():
+                for n in sorted(os.listdir(str(self))):
+                    c = self / n
+                    if c.is_dir():
+                        yield from c._under(parts, deep)
+        elif self.is_dir():
+            for n in sorted(os.listdir(str(self))):
+                if fnmatch__fnmatch(n, head):
+                    c = self / n
+                    if not rest or c.is_dir():
+                        yield from c._under(rest, deep)
+
+    def glob(self, pat):
+        return self._under([p for p in pat.split("/") if p], False)
+
+    def rglob(self, pat):
+        return self._under(["**"] + [p for p in pat.split("/") if p], True)
+
+    def mkdir(self, mode=511, parents=False, exist_ok=False):
+        if exist_ok and self.is_dir():
+            return
+        if parents:
+            os.makedirs(str(self), exist_ok=exist_ok)
+        else:
+            os.mkdir(str(self))
+
+    def touch(self, mode=438, exist_ok=True):
+        with open(str(self), "a"):
+            pass
+
+    def unlink(self, missing_ok=False):
+        if missing_ok and not self.exists():
+            return
+        os.remove(str(self))
+
+    def rmdir(self):
+        os.rmdir(str(self))
+
+    def rename(self, to):
+        os.rename(str(self), str(to))
+        return type(self)(to)
+
+    def replace(self, to):
+        return self.rename(to)
+
+    def stat(self):
+        p = str(self)
+        return types__SimpleNamespace(st_size=os.path.getsize(p), st_mtime=os.path.getmtime(p))
+
+class pathlib__PosixPath(pathlib__Path):
+    pass

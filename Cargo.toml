@@ -1,6 +1,6 @@
 [package]
 name = "tengwar"
-version = "1.0.0-alpha.1"
+version = "1.0.0"
 edition = "2021"
 description = "The programming language for AI: write what models already know, get checked, native-speed code."
 license = "MIT"
@@ -18,8 +18,12 @@ path = "src/main.rs"
 num-bigint = "0.5"
 num-traits = "0.2"
 num-integer = "0.1"
+libm = "0.2"
+md-5 = "0.10"
+sha1 = "0.10"
+sha2 = "0.10"
 
-[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+[target.'cfg(unix)'.dependencies]
 cranelift-codegen = "0.134"
 cranelift-frontend = "0.134"
 cranelift-module = "0.134"
@@ -38,3 +42,10 @@ codegen-units = 4
 
 [profile.dev]
 opt-level = 1
+
+[profile.wasm]
+inherits = "release"
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = true

@@ -1,0 +1,5 @@
+class binascii__Error(ValueError):
+    pass
+
+def binascii__crc32(data, value=0):
+    return zlib.crc32(data, value)

@@ -1,0 +1,14 @@
+def platform__system():
+    return {"darwin": "Darwin", "linux": "Linux", "win32": "Windows"}.get(sys.platform, sys.platform)
+
+def platform__python_version():
+    return "3.13.0"
+
+def platform__python_implementation():
+    return "Tengwar"
+
+def platform__machine():
+    return ""
+
+def platform__platform():
+    return platform__system()

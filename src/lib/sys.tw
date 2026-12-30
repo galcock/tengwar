@@ -1,0 +1,34 @@
+def sys___const_path():
+    return [""]
+
+def sys___const_modules():
+    return {}
+
+def sys___const_float_info():
+    return sys___FloatInfo()
+
+class sys___FloatInfo:
+    max = 1.7976931348623157e+308
+    min = 2.2250738585072014e-308
+    epsilon = 2.220446049250313e-16
+    dig = 15
+    mant_dig = 53
+    max_exp = 1024
+    min_exp = -1021
+    max_10_exp = 308
+    min_10_exp = -307
+    radix = 2
+    rounds = 1
+
+def sys___const_version_info():
+    return sys___Version(3, 13, 0, "final", 0)
+
+class sys___Version(NamedTuple):
+    major: int
+    minor: int
+    micro: int
+    releaselevel: str
+    serial: int
+
+def sys___const_implementation():
+    return types__SimpleNamespace(name="tengwar", version=sys___Version(3, 13, 0, "final", 0))

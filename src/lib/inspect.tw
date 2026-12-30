@@ -1,0 +1,154 @@
+def inspect__getdoc(f):
+    d = f.__doc__
+    return textwrap__dedent("\n" + d.lstrip()).strip() if d else d
+
+def inspect__isfunction(f):
+    return type(f) is type(lambda: 0)
+
+def inspect__isclass(c):
+    return isinstance(c, type)
+
+def inspect__isgenerator(g):
+    return type(g) is type(x for x in ())
+
+def inspect__ismethod(f):
+    return hasattr(f, "__self__") and hasattr(f, "__func__")
+
+def inspect__isbuiltin(f):
+    return callable(f) and not isinstance(f, type) and not hasattr(f, "__tw_sig__")
+
+def inspect__isgeneratorfunction(f):
+    return False
+
+class inspect___empty:
+    pass
+
+class inspect___Kind(IntEnum):
+    POSITIONAL_ONLY = 0
+    POSITIONAL_OR_KEYWORD = 1
+    VAR_POSITIONAL = 2
+    KEYWORD_ONLY = 3
+    VAR_KEYWORD = 4
+
+    def __str__(self):
+        return self.name
+
+def inspect___ann(t):
+    if isinstance(t, type):
+        return t.__name__
+    return repr(t).replace("typing.", "")
+
+class inspect__Parameter:
+    empty = inspect___empty
+    POSITIONAL_ONLY = inspect___Kind.POSITIONAL_ONLY
+    POSITIONAL_OR_KEYWORD = inspect___Kind.POSITIONAL_OR_KEYWORD
+    VAR_POSITIONAL = inspect___Kind.VAR_POSITIONAL
+    KEYWORD_ONLY = inspect___Kind.KEYWORD_ONLY
+    VAR_KEYWORD = inspect___Kind.VAR_KEYWORD
+
+    def __init__(self, name, kind, *, default=inspect___empty, annotation=inspect___empty):
+        self.name, self.kind, self.default, self.annotation = name, kind, default, annotation
+
+    def __str__(self):
+        out = self.name
+        if self.annotation is not inspect___empty:
+            out += ": " + inspect___ann(self.annotation)
+        if self.default is not inspect___empty:
+            out += (" = " if self.annotation is not inspect___empty else "=") + repr(self.default)
+        return {2: "*", 4: "**"}.get(int(self.kind), "") + out
+
+    def __repr__(self):
+        return f'<Parameter "{self}">'
+
+class inspect__Signature:
+    empty = inspect___empty
+
+    def __init__(self, parameters=None, *, return_annotation=inspect___empty):
+        self.parameters = {p.name: p for p in parameters or []}
+        self.return_annotation = return_annotation
+
+    def __str__(self):
+        out = []
+        star = False
+        for p in self.parameters.values():
+            star = star or p.kind == 2
+            if p.kind == 3 and not star:
+                out.append("*")
+                star = True
+            out.append(str(p))
+        r = "" if self.return_annotation is inspect___empty else " -> " + inspect___ann(self.return_annotation)
+        return "(" + ", ".join(out) + ")" + r
+
+    def __repr__(self):
+        return f"<Signature {self}>"
+
+    def bind(self, *args, **kwargs):
+        got = {}
+        args = list(args)
+        for p in self.parameters.values():
+            if p.kind == 2:
+                got[p.name] = tuple(args)
+                args = []
+            elif p.kind == 4:
+                got[p.name] = kwargs
+                kwargs = {}
+            elif args and p.kind != 3:
+                if p.name in kwargs:
+                    raise TypeError(f"multiple values for argument {p.name!r}")
+                got[p.name] = args.pop(0)
+            elif p.name in kwargs:
+                got[p.name] = kwargs.pop(p.name)
+            elif p.default is inspect___empty:
+                raise TypeError(f"missing a required argument: {p.name!r}")
+        if args:
+            raise TypeError("too many positional arguments")
+        if kwargs:
+            raise TypeError(f"got an unexpected keyword argument {next(iter(kwargs))!r}")
+        return inspect___Bound(self, got)
+
+class inspect___Bound:
+    def __init__(self, sig, arguments):
+        self.signature, self.arguments = sig, arguments
+
+    def apply_defaults(self):
+        out = {}
+        for p in self.signature.parameters.values():
+            if p.name in self.arguments:
+                out[p.name] = self.arguments[p.name]
+            else:
+                out[p.name] = p.default if p.default is not inspect___empty else () if p.kind == 2 else {}
+        self.arguments = out
+
+    @property
+    def args(self):
+        out = []
+        for p in self.signature.parameters.values():
+            if p.name not in self.arguments or p.kind >= 3:
+                break
+            v = self.arguments[p.name]
+            out.extend(v if p.kind == 2 else [v])
+        return tuple(out)
+
+    @property
+    def kwargs(self):
+        out = {}
+        for p in self.signature.parameters.values():
+            if p.name in self.arguments:
+                if p.kind == 3:
+                    out[p.name] = self.arguments[p.name]
+                elif p.kind == 4:
+                    out.update(self.arguments[p.name])
+        return out
+
+def inspect__signature(f):
+    skip = 0
+    if isinstance(f, type):
+        f, skip = f.__init__, 1
+    elif not hasattr(f, "__tw_sig__") and hasattr(f, "__call__"):
+        f = f.__call__
+    f = getattr(f, "__wrapped__", f)
+    if not hasattr(f, "__tw_sig__"):
+        raise ValueError(f"no signature found for builtin {f!r}")
+    ps, has, ret = f.__tw_sig__
+    e = inspect___empty
+    return inspect__Signature([inspect__Parameter(n, inspect___Kind(k), default=d if hd else e, annotation=t if ht else e) for n, k, hd, d, ht, t in ps[skip:]], return_annotation=ret if has else e)

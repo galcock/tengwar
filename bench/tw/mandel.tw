@@ -1,0 +1,16 @@
+def mandel(w: int, h: int, limit: int) -> int:
+    inside = 0
+    for py in range(h):
+        y0 = py / h * 2.4 - 1.2
+        for px in range(w):
+            x0 = px / w * 3.2 - 2.2
+            x = y = 0.0
+            i = 0
+            while x * x + y * y <= 4.0 and i < limit:
+                x, y = x * x - y * y + x0, 2.0 * x * y + y0
+                i += 1
+            if i == limit:
+                inside += 1
+    return inside
+
+print(mandel(500, 400, 150))

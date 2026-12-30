@@ -1,0 +1,48 @@
+def shlex__split(s, comments=False, posix=True):
+    out = []
+    cur = None
+    q = ""
+    i = 0
+    while i < len(s):
+        c = s[i]
+        i += 1
+        if q:
+            if c == q:
+                q = ""
+            elif c == "\\" and q == '"' and i < len(s) and s[i] in '"\\':
+                cur += s[i]
+                i += 1
+            else:
+                cur += c
+        elif c in "'\"":
+            q = c
+            cur = cur or ""
+        elif c == "\\":
+            if i >= len(s):
+                raise ValueError("No escaped character")
+            cur = (cur or "") + s[i]
+            i += 1
+        elif c in " \t\r\n":
+            if cur is not None:
+                out.append(cur)
+                cur = None
+        elif c == "#" and comments:
+            while i < len(s) and s[i] != "\n":
+                i += 1
+        else:
+            cur = (cur or "") + c
+    if q:
+        raise ValueError("No closing quotation")
+    if cur is not None:
+        out.append(cur)
+    return out
+
+def shlex__quote(s):
+    if not s:
+        return "''"
+    if re.search(r"[^\w@%+=:,./-]", s, re.ASCII) is None:
+        return s
+    return "'" + s.replace("'", "'\"'\"'") + "'"
+
+def shlex__join(xs):
+    return " ".join([shlex__quote(x) for x in xs])

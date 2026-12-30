@@ -1,11 +1,40 @@
+pub mod api;
 pub mod ast;
+pub mod calls;
+pub mod check;
 pub mod classes;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod cli;
+pub mod engine;
+pub mod effects;
+pub mod exprs;
+#[cfg(native)]
+pub mod gc;
 pub mod host;
 pub mod interp;
+pub mod ir;
+#[cfg(native)]
+pub mod jit;
+pub mod js;
+pub mod iters;
 pub mod json;
 pub mod lexer;
+pub mod mcp;
+pub mod mem;
+pub mod modules;
 pub mod num;
+pub mod objects;
 pub mod parser;
 pub mod prelude;
+pub mod prove;
+pub mod re;
+pub mod sigs;
+pub mod report;
 pub mod resolve;
+#[cfg(native)]
+pub mod rt;
+pub mod stdlib;
+pub mod ty;
 pub mod value;
+#[cfg(target_arch = "wasm32")]
+pub mod wasm;

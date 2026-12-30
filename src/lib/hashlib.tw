@@ -1,0 +1,70 @@
+class hashlib___Hash:
+    def __init__(self, name, data=b""):
+        self.name = name
+        self._d = bytes(data)
+        self.digest_size = {"md5": 16, "sha1": 20, "sha224": 28, "sha256": 32, "sha384": 48, "sha512": 64}[name]
+        self.block_size = 128 if name in ("sha384", "sha512") else 64
+
+    def update(self, data):
+        if isinstance(data, str):
+            raise TypeError("Strings must be encoded before hashing")
+        self._d += data
+
+    def digest(self):
+        return hashlib._digest(self.name, self._d)
+
+    def hexdigest(self):
+        return self.digest().hex()
+
+    def copy(self):
+        return hashlib___Hash(self.name, self._d)
+
+    def __repr__(self):
+        return f"<{self.name} _hashlib.HASH object>"
+
+def hashlib___make(name, data):
+    if isinstance(data, str):
+        raise TypeError("Strings must be encoded before hashing")
+    return hashlib___Hash(name, data)
+
+def hashlib__new(name, data=b"", *, usedforsecurity=True):
+    name = name.lower().replace("-", "")
+    if name not in ("md5", "sha1", "sha224", "sha256", "sha384", "sha512"):
+        raise ValueError(f"unsupported hash type {name}")
+    return hashlib___make(name, data)
+
+def hashlib__md5(data=b"", *, usedforsecurity=True):
+    return hashlib___make("md5", data)
+
+def hashlib__sha1(data=b"", *, usedforsecurity=True):
+    return hashlib___make("sha1", data)
+
+def hashlib__sha224(data=b"", *, usedforsecurity=True):
+    return hashlib___make("sha224", data)
+
+def hashlib__sha256(data=b"", *, usedforsecurity=True):
+    return hashlib___make("sha256", data)
+
+def hashlib__sha384(data=b"", *, usedforsecurity=True):
+    return hashlib___make("sha384", data)
+
+def hashlib__sha512(data=b"", *, usedforsecurity=True):
+    return hashlib___make("sha512", data)
+
+def hashlib___const_algorithms_guaranteed():
+    return {"md5", "sha1", "sha224", "sha256", "sha384", "sha512"}
+
+def hashlib__pbkdf2_hmac(name, password, salt, iterations, dklen=None):
+    size = hashlib___Hash(name).digest_size
+    dklen = dklen or size
+    out = b""
+    i = 1
+    while len(out) < dklen:
+        u = hmac__new(password, salt + i.to_bytes(4, "big"), name).digest()
+        t = int.from_bytes(u, "big")
+        for _ in range(iterations - 1):
+            u = hmac__new(password, u, name).digest()
+            t ^= int.from_bytes(u, "big")
+        out += t.to_bytes(size, "big")
+        i += 1
+    return out[:dklen]

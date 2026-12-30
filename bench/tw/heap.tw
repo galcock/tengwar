@@ -1,0 +1,24 @@
+import heapq
+
+def dijkstra(n: int, edges: list[list[tuple[int, int]]]) -> int:
+    dist = [10**9] * n
+    dist[0] = 0
+    heap = [(0, 0)]
+    while heap:
+        d, u = heapq.heappop(heap)
+        if d > dist[u]:
+            continue
+        for v, w in edges[u]:
+            nd = d + w
+            if nd < dist[v]:
+                dist[v] = nd
+                heapq.heappush(heap, (nd, v))
+    return sum(dist)
+
+n = 60_000
+edges: list[list[tuple[int, int]]] = [[] for _ in range(n)]
+for i in range(n):
+    for k in range(1, 6):
+        edges[i].append(((i * k * 31 + 7 * k) % n, (i * k) % 97 + 1))
+    edges[i].append(((i + 1) % n, 50))
+print(dijkstra(n, edges))

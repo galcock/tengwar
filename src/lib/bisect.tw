@@ -1,33 +1,33 @@
-def bisect__bisect_right(a, x, lo=0, hi=-1):
-    if hi < 0:
+def bisect__bisect_right(a, x, lo=0, hi=-1, key=None):
+    if hi is None or hi < 0:
         hi = len(a)
     while lo < hi:
         mid = (lo + hi) // 2
-        if x < a[mid]:
+        if x < (a[mid] if key is None else key(a[mid])):
             hi = mid
         else:
             lo = mid + 1
     return lo
 
-def bisect__bisect_left(a, x, lo=0, hi=-1):
-    if hi < 0:
+def bisect__bisect_left(a, x, lo=0, hi=-1, key=None):
+    if hi is None or hi < 0:
         hi = len(a)
     while lo < hi:
         mid = (lo + hi) // 2
-        if a[mid] < x:
+        if (a[mid] if key is None else key(a[mid])) < x:
             lo = mid + 1
         else:
             hi = mid
     return lo
 
-def bisect__bisect(a, x, lo=0, hi=-1):
-    return bisect__bisect_right(a, x, lo, hi)
+def bisect__bisect(a, x, lo=0, hi=-1, key=None):
+    return bisect__bisect_right(a, x, lo, hi, key)
 
-def bisect__insort_right(a, x):
-    a.insert(bisect__bisect_right(a, x), x)
+def bisect__insort_right(a, x, lo=0, hi=-1, key=None):
+    a.insert(bisect__bisect_right(a, x if key is None else key(x), lo, hi, key), x)
 
-def bisect__insort_left(a, x):
-    a.insert(bisect__bisect_left(a, x), x)
+def bisect__insort_left(a, x, lo=0, hi=-1, key=None):
+    a.insert(bisect__bisect_left(a, x if key is None else key(x), lo, hi, key), x)
 
-def bisect__insort(a, x):
-    a.insert(bisect__bisect_right(a, x), x)
+def bisect__insort(a, x, lo=0, hi=-1, key=None):
+    a.insert(bisect__bisect_right(a, x if key is None else key(x), lo, hi, key), x)

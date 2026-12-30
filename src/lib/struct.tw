@@ -1,0 +1,163 @@
+class struct__error(Exception):
+    pass
+
+def struct___plan(fmt):
+    big = False
+    pad = True
+    if fmt and fmt[0] in "@=<>!":
+        big = fmt[0] in ">!"
+        pad = fmt[0] == "@"
+        fmt = fmt[1:]
+    out = []
+    at = 0
+    for n, c in re.findall(r"(\d*)(\S)", fmt):
+        if c not in "xcbB?hHiIlLqQnNefdsp":
+            raise struct__error("bad char in struct format")
+        k = {"h": 2, "H": 2, "i": 4, "I": 4, "l": 8 if pad else 4, "L": 8 if pad else 4, "q": 8, "Q": 8, "n": 8, "N": 8, "e": 2, "f": 4, "d": 8}.get(c, 1)
+        if pad and at % k:
+            out.append(("x", at, k - at % k))
+            at += k - at % k
+        n = int(n) if n else 1
+        if c in "sp":
+            out.append((c, at, n))
+            at += n
+        elif c == "x":
+            out.append((c, at, n))
+            at += n
+        else:
+            for _ in range(n):
+                out.append((c, at, k))
+                at += k
+    return big, out, at
+
+def struct__calcsize(fmt):
+    return struct___plan(fmt)[2]
+
+def struct___float(v, k):
+    # The bits of a float with 11/52, 8/23 or 5/10 bits of exponent/fraction.
+    eb, fb = {8: (11, 52), 4: (8, 23), 2: (5, 10)}[k]
+    bias = (1 << eb - 1) - 1
+    s = 1 if math.copysign(1.0, v) < 0 else 0
+    v = abs(v)
+    if v != v:
+        return ((1 << eb) - 1) << fb | 1 << fb - 1
+    if v == math.inf:
+        e, f = (1 << eb) - 1, 0
+    elif v == 0:
+        e, f = 0, 0
+    else:
+        m, e = math.frexp(v)
+        e += bias - 1
+        if e < 1:
+            f = round(math.ldexp(m, fb + e))
+            e = 0
+        else:
+            f = round(math.ldexp(m, fb + 1)) - (1 << fb)
+        if f >> fb:
+            f = 0 if e else f - (1 << fb)
+            e += 1
+        if e >= (1 << eb) - 1:
+            raise OverflowError("float too large to pack with " + {4: "f", 2: "e", 8: "d"}[k] + " format")
+    return s << eb + fb | e << fb | f
+
+def struct___unfloat(n, k):
+    eb, fb = {8: (11, 52), 4: (8, 23), 2: (5, 10)}[k]
+    s = -1.0 if n >> eb + fb else 1.0
+    e = n >> fb & (1 << eb) - 1
+    f = n & (1 << fb) - 1
+    if e == (1 << eb) - 1:
+        return math.nan if f else s * math.inf
+    bias = (1 << eb - 1) - 1
+    return s * (math.ldexp(f, 1 - bias - fb) if e == 0 else math.ldexp(f | 1 << fb, e - bias - fb))
+
+def struct__pack(fmt, *vals):
+    big, plan, size = struct___plan(fmt)
+    order = "big" if big else "little"
+    out = bytearray()
+    want = len([p for p in plan if p[0] != "x"])
+    if want != len(vals):
+        raise struct__error(f"pack expected {want} items for packing (got {len(vals)})")
+    i = 0
+    for c, _, k in plan:
+        if c == "x":
+            out += b"\0" * k
+            continue
+        v = vals[i]
+        i += 1
+        if c == "s":
+            out += bytes(v[:k]) + b"\0" * (k - len(v))
+        elif c == "p":
+            v = v[:min(k - 1, 255)]
+            out += bytes([len(v)]) + v + b"\0" * (k - 1 - len(v))
+        elif c == "c":
+            if not isinstance(v, bytes) or len(v) != 1:
+                raise struct__error("char format requires a bytes object of length 1")
+            out += v
+        elif c == "?":
+            out.append(1 if v else 0)
+        elif c in "efd":
+            if not isinstance(v, (int, float)):
+                raise struct__error("required argument is not a float")
+            out += struct___float(float(v), k).to_bytes(k, order)
+        else:
+            if not isinstance(v, int):
+                raise struct__error("required argument is not an integer")
+            lo, hi = (0, (1 << 8 * k) - 1) if c in "BHILQN" else (-(1 << 8 * k - 1), (1 << 8 * k - 1) - 1)
+            if not lo <= v <= hi:
+                if k == 8:
+                    raise struct__error("int too large to convert")
+                raise struct__error(f"'{c}' format requires {lo} <= number <= {hi}" if k > 1 or True else "")
+            out += v.to_bytes(k, order, signed=lo < 0)
+    return bytes(out)
+
+def struct__unpack_from(fmt, buf, offset=0):
+    big, plan, size = struct___plan(fmt)
+    order = "big" if big else "little"
+    if len(buf) - offset < size:
+        raise struct__error(f"unpack_from requires a buffer of at least {size + offset} bytes for unpacking {size} bytes at offset {offset} (actual buffer size is {len(buf)})")
+    out = []
+    for c, at, k in plan:
+        b = bytes(buf[offset + at:offset + at + k])
+        if c == "x":
+            continue
+        if c in "sc":
+            out.append(b)
+        elif c == "p":
+            out.append(b[1:1 + b[0]])
+        elif c == "?":
+            out.append(b != b"\0")
+        elif c in "efd":
+            out.append(struct___unfloat(int.from_bytes(b, order), k))
+        else:
+            out.append(int.from_bytes(b, order, signed=c not in "BHILQN"))
+    return tuple(out)
+
+def struct__unpack(fmt, buf):
+    n = struct__calcsize(fmt)
+    if len(buf) != n:
+        raise struct__error(f"unpack requires a buffer of {n} bytes")
+    return struct__unpack_from(fmt, buf)
+
+def struct__iter_unpack(fmt, buf):
+    n = struct__calcsize(fmt)
+    if len(buf) % n:
+        raise struct__error(f"iterative unpacking requires a buffer of a multiple of {n} bytes")
+    for i in range(0, len(buf), n):
+        yield struct__unpack_from(fmt, buf, i)
+
+class struct__Struct:
+    def __init__(self, format):
+        self.format = format
+        self.size = struct__calcsize(format)
+
+    def pack(self, *v):
+        return struct__pack(self.format, *v)
+
+    def unpack(self, b):
+        return struct__unpack(self.format, b)
+
+    def unpack_from(self, b, offset=0):
+        return struct__unpack_from(self.format, b, offset)
+
+    def iter_unpack(self, b):
+        return struct__iter_unpack(self.format, b)

@@ -1,0 +1,43 @@
+class time__struct_time(tuple):
+    def __repr__(self):
+        n = ["tm_year", "tm_mon", "tm_mday", "tm_hour", "tm_min", "tm_sec", "tm_wday", "tm_yday", "tm_isdst"]
+        return "time.struct_time(" + ", ".join([f"{a}={b}" for a, b in zip(n, self)]) + ")"
+
+    def __getattr__(self, name):
+        n = ["tm_year", "tm_mon", "tm_mday", "tm_hour", "tm_min", "tm_sec", "tm_wday", "tm_yday", "tm_isdst"]
+        if name in n:
+            return self[n.index(name)]
+        raise AttributeError(f"'time.struct_time' object has no attribute '{name}'")
+
+def time___split(t, dst):
+    t = int(t // 1)
+    d, s = divmod(t, 86400)
+    y, m, day = datetime___ymd(d + 719163)
+    return time__struct_time((y, m, day, s // 3600, s % 3600 // 60, s % 60, (d + 3) % 7, d + 719163 - datetime___ord(y, 1, 1) + 1, dst))
+
+def time__gmtime(t=None):
+    return time___split(time.time() if t is None else t, 0)
+
+def time__localtime(t=None):
+    t = time.time() if t is None else t
+    return time___split(t + time._offset(t), 0)
+
+def time__mktime(t):
+    us = (datetime___ord(t[0], t[1], t[2]) - 719163) * 86400 + t[3] * 3600 + t[4] * 60 + t[5]
+    return float(us - time._offset(us - time._offset(us)))
+
+def time__strftime(fmt, t=None):
+    if t is None:
+        t = time__localtime()
+    return datetime___format(fmt, t[0], t[1], t[2], t[3], t[4], t[5], 0, None, "")
+
+def time__strptime(s, fmt="%a %b %d %H:%M:%S %Y"):
+    y, mo, d, h, mi, sec, us, off, zone = datetime___parse(s, fmt)
+    n = datetime___ord(y, mo, d)
+    return time__struct_time((y, mo, d, h, mi, sec, (n + 6) % 7, n - datetime___ord(y, 1, 1) + 1, -1))
+
+def time__ctime(t=None):
+    return time__strftime("%a %b %e %H:%M:%S %Y", time__localtime(t))
+
+def time__asctime(t=None):
+    return time__strftime("%a %b %e %H:%M:%S %Y", t)

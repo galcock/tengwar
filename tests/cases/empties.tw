@@ -1,0 +1,79 @@
+def t(f):
+    try:
+        print("got", f())
+    except Exception as e:
+        print(type(e).__name__, e)
+d = {}
+xs = []
+t(lambda: d["k"])
+t(lambda: xs[0])
+t(lambda: str(d["k"]))
+t(lambda: f"{xs[2]}")
+t(lambda: [xs[0]])
+t(lambda: (xs[0], 1))
+t(lambda: xs.pop())
+t(lambda: d.pop("a"))
+t(lambda: xs[0] == xs[1])
+t(lambda: xs[0] < xs[1])
+t(lambda: not xs[0])
+t(lambda: len(d["q"]))
+t(lambda: max(xs))
+t(lambda: min(d))
+t(lambda: next(iter(xs)))
+t(lambda: xs[0] is None)
+t(lambda: {xs[0]: 1})
+t(lambda: {1: d["z"]})
+t(lambda: sorted(xs[0]))
+t(lambda: xs[0] if xs else 5)
+t(lambda: xs[0] or 5)
+t(lambda: repr(d["w"]))
+t(lambda: isinstance(xs[0], int))
+t(lambda: print(d["k"]))
+print(xs, d, str(xs), len(d), sorted(xs), list(d.items()), xs == [], d == {})
+for x in xs:
+    print(x)
+for k, v in d.items():
+    print(k, v)
+def w(k):
+    d = {}
+    xs = []
+    if k == 0:
+        for a in d["k"]:
+            print(a)
+    elif k == 1:
+        a, b = d["k"]
+    elif k == 2:
+        d["k"][0] = 5
+    elif k == 3:
+        d["k"][0] += 5
+    elif k == 4:
+        xs[0].x = 1
+    elif k == 5:
+        print("a" if d["k"] == xs[0] else "b")
+    elif k == 6:
+        print(f"{d['k']:>5} {xs[0]}")
+    elif k == 7:
+        while xs[0]:
+            pass
+    elif k == 8:
+        del xs[0]
+    elif k == 9:
+        xs[3] = d["a"]
+    elif k == 10:
+        v = xs[0]
+        print("unreachable")
+    elif k == 11:
+        assert xs[0], d["m"]
+    elif k == 12:
+        print(3 in xs[0], xs[0] in xs)
+    elif k == 13:
+        print([a for a in d["zz"]])
+    elif k == 14:
+        xs[0]()
+    elif k == 15:
+        d["a"].append(3)
+    elif k == 16:
+        xs[0]
+    return k
+for k in range(18):
+    t(lambda: w(k))

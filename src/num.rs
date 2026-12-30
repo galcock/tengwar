@@ -599,15 +599,51 @@ pub fn byte_at(s: &str, i: usize) -> usize {
     }
 }
 
+/// `x * y` as the nearest float and what is left over.
+pub fn two_mul(x: f64, y: f64) -> (f64, f64) {
+    let p = x * y;
+    (p, x.mul_add(y, -p))
+}
+/// The square root of a sum of squares, right to the last digit.
+pub fn norm(v: &[f64]) -> f64 {
+    let m = v.iter().fold(0.0f64, |m, x| m.max(x.abs()));
+    if v.iter().any(|x| x.is_infinite()) {
+        return f64::INFINITY;
+    }
+    if m == 0.0 || v.iter().any(|x| x.is_nan()) {
+        return if m == 0.0 && !v.iter().any(|x| x.is_nan()) { 0.0 } else { f64::NAN };
+    }
+    if v.len() == 1 {
+        return m;
+    }
+    // Scale by a power of two, which loses nothing.
+    let e = libm::frexp(m).1;
+    let mut parts = Vec::with_capacity(2 * v.len() + 2);
+    for x in v {
+        let (a, b) = two_mul(libm::ldexp(*x, -e), libm::ldexp(*x, -e));
+        parts.extend([a, b]);
+    }
+    let h = crate::stdlib::fsum(&parts).sqrt();
+    let (a, b) = two_mul(h, h);
+    parts.extend([-a, -b]);
+    libm::ldexp(h + crate::stdlib::fsum(&parts) / (2.0 * h), e)
+}
+
 /// Mersenne Twister, so `random.seed(n)` gives CPython's sequence.
+#[derive(Clone)]
 pub struct Mt {
     s: [u32; 624],
     i: usize,
 }
 impl Mt {
     pub fn new(seed: i64) -> Mt {
-        let a = seed.unsigned_abs();
-        let key: Vec<u32> = if a >> 32 == 0 { vec![a as u32] } else { vec![a as u32, (a >> 32) as u32] };
+        Mt::keyed(&BigInt::from(seed))
+    }
+    pub fn keyed(seed: &BigInt) -> Mt {
+        let key = match seed.magnitude().to_u32_digits() {
+            k if k.is_empty() => vec![0],
+            k => k,
+        };
         let mut m = Mt { s: [0; 624], i: 624 };
         m.s[0] = 19650218;
         for i in 1..624 {

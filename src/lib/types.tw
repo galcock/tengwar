@@ -1,0 +1,79 @@
+class types__SimpleNamespace:
+    def __init__(self, d=None, **kw):
+        for k, v in {**(d or {}), **kw}.items():
+            setattr(self, k, v)
+
+    def __repr__(self):
+        return "namespace(" + ", ".join([f"{k}={v!r}" for k, v in vars(self).items()]) + ")"
+
+    def __eq__(self, o):
+        return vars(self) == vars(o) if isinstance(o, types__SimpleNamespace) else NotImplemented
+
+def types__MappingProxyType(d):
+    return types___Proxy(d)
+
+class types___Proxy:
+    def __str__(self):
+        return str(self._d)
+
+    def __init__(self, d):
+        self._d = d
+
+    def __getitem__(self, k):
+        return self._d[k]
+
+    def __setitem__(self, k, v):
+        raise TypeError("'mappingproxy' object does not support item assignment")
+
+    def __delitem__(self, k):
+        raise TypeError("'mappingproxy' object does not support item deletion")
+
+    def __contains__(self, k):
+        return k in self._d
+
+    def __iter__(self):
+        return iter(self._d)
+
+    def __len__(self):
+        return len(self._d)
+
+    def get(self, k, d=None):
+        return self._d.get(k, d)
+
+    def keys(self):
+        return self._d.keys()
+
+    def values(self):
+        return self._d.values()
+
+    def items(self):
+        return self._d.items()
+
+    def copy(self):
+        return dict(self._d)
+
+    def __eq__(self, o):
+        return self._d == (o._d if isinstance(o, types___Proxy) else o)
+
+    def __repr__(self):
+        return f"mappingproxy({self._d!r})"
+
+def types___const_FunctionType():
+    return type(lambda: 0)
+
+def types___const_LambdaType():
+    return type(lambda: 0)
+
+def types___const_NoneType():
+    return type(None)
+
+def types___const_GeneratorType():
+    return type(x for x in ())
+
+class types__TracebackType:
+    pass
+
+class types__ModuleType:
+    def __init__(self, name, doc=None):
+        self.__name__ = name
+        self.__doc__ = doc

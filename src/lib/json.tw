@@ -1,0 +1,28 @@
+class json__JSONDecodeError(ValueError):
+    def __init__(self, msg, doc, pos):
+        lineno = doc.count("\n", 0, pos) + 1
+        colno = pos - doc.rfind("\n", 0, pos)
+        super().__init__(f"{msg}: line {lineno} column {colno} (char {pos})")
+        self.msg, self.doc, self.pos, self.lineno, self.colno = msg, doc, pos, lineno, colno
+
+class json__JSONEncoder:
+    def __init__(self, *, skipkeys=False, ensure_ascii=True, check_circular=True, allow_nan=True, sort_keys=False, indent=None, separators=None, default=None):
+        self.kw = {"ensure_ascii": ensure_ascii, "sort_keys": sort_keys, "indent": indent, "separators": separators}
+        if default is not None:
+            self.default = default
+
+    def default(self, o):
+        raise TypeError(f"Object of type {type(o).__name__} is not JSON serializable")
+
+    def encode(self, o):
+        return json.dumps(o, default=self.default, **self.kw)
+
+    def iterencode(self, o):
+        return iter([self.encode(o)])
+
+class json__JSONDecoder:
+    def __init__(self, **kw):
+        self.kw = kw
+
+    def decode(self, s):
+        return json.loads(s, **self.kw)

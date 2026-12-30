@@ -10,6 +10,7 @@ pub enum Tok {
     BigInt(Rc<str>),
     Float(f64),
     Str(Rc<str>),
+    Bytes(Rc<[u8]>),
     /// Raw pieces of an f-string: literal text, or the source range of a replacement field.
     FStr(Vec<FTok>),
     Op(&'static str),
@@ -31,9 +32,9 @@ pub struct Token {
 }
 
 const OPS3: [&str; 5] = ["**=", "//=", "<<=", ">>=", "..."];
-const OPS2: [&str; 20] = [
+const OPS2: [&str; 21] = [
     "**", "//", "<<", ">>", "<=", ">=", "==", "!=", "->", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", ":=", "&&",
-    "||",
+    "||", "@=",
 ];
 const OPS1: [&str; 25] = [
     "+", "-", "*", "/", "%", "&", "|", "^", "~", "<", ">", "(", ")", "[", "]", "{", "}", ",", ":", ".", ";", "@", "=",
@@ -61,6 +62,13 @@ fn sp(s: usize, e: usize) -> Span {
 impl<'a> Lexer<'a> {
     fn push(&mut self, t: Tok, s: usize) {
         self.out.push(Token { t, span: sp(s, self.i) });
+    }
+    /// A word with the spaces it needs in place of a two-character operator.
+    fn spaced(&self, s: usize, w: &str) -> String {
+        let blank = |c: Option<&u8>| c.is_none_or(|c| c.is_ascii_whitespace());
+        let l = if s == 0 || blank(self.b.get(s - 1)) { "" } else { " " };
+        let r = if blank(self.b.get(s + 2)) { "" } else { " " };
+        format!("{l}{w}{r}")
     }
     fn at(&self, i: usize) -> u8 {
         *self.b.get(i).unwrap_or(&0)
@@ -170,7 +178,13 @@ impl<'a> Lexer<'a> {
             if matches!(&*l, "r" | "f" | "rf" | "fr" | "u" | "b" | "br" | "rb") {
                 self.i += n;
                 if l.contains('b') {
-                    self.diags.push(Diag::err("E003", sp(s, self.i + 1), "bytes literals are not supported; use str"));
+                    let at = self.out.len();
+                    self.string_at(s, l.contains('r'), false);
+                    if let Some(Token { t: t @ Tok::Str(_), .. }) = self.out.get_mut(at) {
+                        let Tok::Str(x) = &t else { unreachable!() };
+                        *t = Tok::Bytes(x.chars().map(|c| c as u32 as u8).collect());
+                    }
+                    return;
                 }
                 return self.string_at(s, l.contains('r'), l.contains('f'));
             }
@@ -190,7 +204,7 @@ impl<'a> Lexer<'a> {
                 return self.push(Tok::Name(a.into()), s);
             }
         }
-        self.push(Tok::Name(word.into()), s);
+        self.push(Tok::Name(crate::ast::intern(word)), s);
     }
 
     fn number(&mut self) {
@@ -465,11 +479,13 @@ impl<'a> Lexer<'a> {
             "(" | "[" | "{" => self.depth += 1,
             ")" | "]" | "}" => self.depth = self.depth.saturating_sub(1),
             "&&" => {
-                fix(self, "&&", " and ");
+                let w = self.spaced(s, "and");
+                fix(self, "&&", &w);
                 return self.push(Tok::Name("and".into()), s);
             }
             "||" => {
-                fix(self, "||", " or ");
+                let w = self.spaced(s, "or");
+                fix(self, "||", &w);
                 return self.push(Tok::Name("or".into()), s);
             }
             "!" => {

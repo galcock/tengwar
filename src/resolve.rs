@@ -36,19 +36,27 @@ struct Rs {
     class_ix: HashMap<Rc<str>, u32>,
     global_ix: HashMap<Rc<str>, u32>,
     builtin_ix: HashMap<Rc<str>, u32>,
-    lib_ix: HashMap<Rc<str>, u32>,
+    lib_ix: HashMap<(Rc<str>, usize), u32>,
     stack: Vec<FnCtx>,
     in_lib: bool,
+    /// The class whose body is being read, how deep it sits, and the names it has so far.
+    inside: Option<(u32, usize, HashSet<Rc<str>>)>,
+    import_at: u32,
+    /// Where each class sits in `Module::classes`.
+    class_at: HashMap<u32, u32>,
+    /// Names from modules that do not exist.
+    lost: std::collections::HashSet<Rc<str>>,
 }
 
 /// Names that only matter to type annotations.
-const TYPING: [&str; 6] = ["typing", "__future__", "dataclasses", "abc", "enum", "collections.abc"];
+use prelude::LIKE_TYPING as TYPING;
 
 pub fn build(src: &str) -> (Module, Vec<Diag>) {
     let ids = Cell::new(0);
     let (body, diags) = parse(src, 0, &ids);
     let bad = diags.iter().any(|d| d.sev == Sev::Error);
     let main = Rc::new(Func {
+        plain: Default::default(),
         id: u32::MAX,
         name: "<module>".into(),
         params: vec![],
@@ -59,6 +67,8 @@ pub fn build(src: &str) -> (Module, Vec<Diag>) {
         doc: None,
         is_lambda: false,
         has_yield: Cell::new(false),
+        wrapped: Cell::new(false),
+        qual: Default::default(),
         scope: Default::default(),
     });
     let mut r = Rs {
@@ -75,6 +85,7 @@ pub fn build(src: &str) -> (Module, Vec<Diag>) {
             imports: HashMap::new(),
             from_imports: HashMap::new(),
             user_len: src.len() as u32 + 1,
+            asks_cause: ["__cause__", "__context__", "traceback", "exc_info", ".exception("].iter().any(|w| src.contains(w)),
         },
         diags,
         func_ix: HashMap::new(),
@@ -84,40 +95,38 @@ pub fn build(src: &str) -> (Module, Vec<Diag>) {
         lib_ix: HashMap::new(),
         stack: vec![],
         in_lib: false,
+        inside: None,
+        import_at: 0,
+        class_at: HashMap::new(),
+        lost: Default::default(),
     };
     if bad {
         return (r.m, r.diags);
     }
     // Library code first, so user definitions of the same name win.
     let mut mods: Vec<Rc<str>> = vec!["builtins".into()];
-    collect_imports(&main.body, &mut r.m, &mut mods, &mut r.diags);
+    r.import_at = import_at(src, &main.body);
+    collect_imports(src, &main.body, &mut r.m, &mut mods, &mut r.diags);
+    each_import(&main.body, &mut |md, names| {
+        if !prelude::known_module(md) && !TYPING.contains(&&**md) {
+            r.lost.extend(names.iter().map(|x| x.1.clone()));
+        }
+    });
     let mut base = r.m.user_len;
-    let mut i = 0;
-    while i < mods.len() {
-        let m = mods[i].clone();
-        i += 1;
-        for dep in prelude::deps(&m) {
-            if !mods.iter().any(|x| &**x == *dep) {
-                mods.push((*dep).into());
-            }
-        }
-        let text = prelude::source(&m);
-        if text.is_empty() {
-            continue;
-        }
-        let (b, d) = parse(text, base, &ids);
+    for (m, text) in prelude::needed(src, &mods) {
+        let (b, d) = parse(&text, base, &ids);
         debug_assert!(d.is_empty(), "{m}: {d:?}");
         base += text.len() as u32 + 1;
         for s in &b {
             match &s.k {
                 SK::Def(f, _) => {
-                    let n: Rc<str> = f.name.replacen("__", ".", 1).into();
-                    let n = if f.name.starts_with('_') { f.name.clone() } else { n };
+                    let n = full_name(&f.name);
                     r.func_ix.insert(n, r.m.funcs.len() as u32);
                     r.m.funcs.push(f.clone());
                 }
                 SK::Class(c) => {
-                    r.class_ix.insert(c.name.replacen("__", ".", 1).into(), r.m.classes.len() as u32);
+                    r.class_ix.insert(full_name(&c.name), r.m.classes.len() as u32);
+                    *c.qual.borrow_mut() = c.name.split_once("__").map_or(&*c.name, |x| x.1).into();
                     r.m.classes.push(c.clone());
                 }
                 _ => {}
@@ -141,18 +150,23 @@ pub fn build(src: &str) -> (Module, Vec<Diag>) {
                         Diag::warn("W201", old, format!("`{}` is defined again later, so this version never runs", f.name)),
                     );
                 }
-                if info.get(&f.name).map_or(0, |b| b.count) > 1 && !all_defs(&main.body, &f.name) {
-                    r.diags.push(
-                        Diag::err("E202", f.span, format!("`{}` is both a function and a variable", f.name))
-                            .hint("rename one of them"),
-                    );
+                // A decorated or reassigned function is an ordinary variable.
+                f.wrapped.set(!plain(f, &main.body));
+                if f.wrapped.get() || info.get(&f.name).map_or(0, |b| b.count) > 1 && !all_defs(&main.body, &f.name) {
+                    r.func_ix.remove(&f.name);
+                    continue;
                 }
                 r.func_ix.insert(f.name.clone(), r.m.funcs.len() as u32);
                 r.m.funcs.push(f.clone());
             }
             SK::Class(c) => {
-                r.class_ix.insert(c.name.clone(), r.m.classes.len() as u32);
-                r.m.classes.push(c.clone());
+                r.add_class(c, &c.name.clone());
+                if c.decorators.iter().any(|d| own(d, &main.body)) {
+                    c.wrapped.set(true);
+                    r.class_ix.remove(&c.name);
+                } else {
+                    r.class_ix.insert(c.name.clone(), r.m.classes.len() as u32 - 1);
+                }
             }
             SK::TypeAlias(n, e) => {
                 r.m.aliases.insert(n.clone(), e.clone());
@@ -167,10 +181,16 @@ pub fn build(src: &str) -> (Module, Vec<Diag>) {
             _ => {}
         }
     }
+    let known: HashSet<u32> = r.m.classes.iter().map(|c| c.id).collect();
+    each_class(&main.body, "", &mut |c, path| {
+        if !known.contains(&c.id) {
+            r.add_class(c, path)
+        }
+    });
+    let top_classes = r.m.classes.iter().filter(|c| known.contains(&c.id)).count();
     for n in order {
         if r.func_ix.get(&n).is_some_and(|i| *i as usize >= lib_funcs)
             || r.class_ix.get(&n).is_some_and(|i| *i as usize >= lib_classes)
-            || r.m.aliases.contains_key(&n)
         {
             continue;
         }
@@ -184,12 +204,65 @@ pub fn build(src: &str) -> (Module, Vec<Diag>) {
         r.in_lib = i < lib_funcs;
         r.func(f, false);
     }
-    for (i, c) in r.m.classes.clone().iter().enumerate() {
+    for (i, c) in r.m.classes.clone().iter().enumerate().take(top_classes) {
         r.in_lib = i < lib_classes;
-        r.class(c);
+        if r.in_lib {
+            r.class_body(c);
+        }
+        if !c.wrapped.get() {
+            r.methods(c);
+        }
     }
     r.diags.sort_by_key(|d| d.span.s);
     (r.m, r.diags)
+}
+
+/// `math__gcd` in library code is `math.gcd` everywhere else.
+fn full_name(n: &str) -> Rc<str> {
+    match n.split_once("__") {
+        Some(("urlparse", x)) => format!("urllib.parse.{x}").into(),
+        Some((m, x)) if !m.is_empty() && !x.is_empty() => format!("{m}.{x}").into(),
+        _ => n.into(),
+    }
+}
+
+/// Decorators both engines know by name.
+pub const DECORATORS: [&str; 15] = [
+    "staticmethod", "classmethod", "property", "cache", "lru_cache", "dataclass", "abstractmethod", "total_ordering", "override", "setter", "unique",
+    "cached_property", "final", "runtime_checkable", "overload",
+];
+fn dec_name(d: &Expr) -> &str {
+    match &d.k {
+        EK::Call(f, ..) => dec_name(f),
+        EK::Name(n, _) | EK::Attr(_, n) => n,
+        _ => "",
+    }
+}
+/// Is this decorator one of the program's own?
+fn own(d: &Expr, body: &[Stmt]) -> bool {
+    let n = dec_name(d);
+    !DECORATORS.contains(&n) || body.iter().any(|s| matches!(&s.k, SK::Def(f, _) if &*f.name == n))
+}
+fn plain(f: &Func, body: &[Stmt]) -> bool {
+    f.decorators.iter().all(|d| !own(d, body))
+}
+/// Every class defined in these statements, at any depth.
+fn each_class(b: &[Stmt], path: &str, f: &mut dyn FnMut(&Rc<Class>, &str)) {
+    crate::effects::each_stmt(b, &mut |s| match &s.k {
+        SK::Class(c) => {
+            f(c, &format!("{path}{}", c.name));
+            c.methods.iter().for_each(|m| each_class(&m.body, &format!("{path}{}.{}.<locals>.", c.name, m.name), f));
+        }
+        SK::Def(d, _) => each_class(&d.body, &format!("{path}{}.<locals>.", d.name), f),
+        _ => {}
+    })
+}
+
+/// Has this expression been given its slots already?
+fn resolved(e: &Expr) -> bool {
+    let mut yes = false;
+    walk(e, &mut |x| yes |= matches!(&x.k, EK::Name(_, r) if r.get() != Res::Unresolved));
+    yes
 }
 
 fn all_defs(body: &[Stmt], n: &str) -> bool {
@@ -207,8 +280,9 @@ fn all_defs(body: &[Stmt], n: &str) -> bool {
 fn looks_like_type(e: &Expr, r: &Rs) -> bool {
     match &e.k {
         EK::Bin(Op::BitOr, a, b) => looks_like_type(a, r) && (looks_like_type(b, r) || matches!(b.k, EK::None)),
-        EK::Index(b, _) => matches!(&b.k, EK::Name(n, _) if matches!(&**n,
-            "list" | "dict" | "set" | "tuple" | "List" | "Dict" | "Set" | "Tuple" | "Union" | "Optional" | "Callable")),
+        EK::Index(b, _) => matches!(&b.k, EK::Name(n, _) | EK::Attr(_, n) if prelude::TYPE_NAMES.contains(&&**n)
+            || matches!(&**n, "list" | "dict" | "set" | "tuple" | "frozenset" | "type" | "deque" | "defaultdict")),
+        EK::Call(f, ..) => matches!(&f.k, EK::Name(n, _) | EK::Attr(_, n) if matches!(&**n, "TypeVar" | "NewType" | "ParamSpec")),
         EK::Name(n, _) => {
             r.class_ix.contains_key(n) || matches!(&**n, "int" | "str" | "float" | "bool" | "list" | "dict" | "set" | "tuple")
         }
@@ -216,7 +290,7 @@ fn looks_like_type(e: &Expr, r: &Rs) -> bool {
     }
 }
 
-fn collect_imports(body: &[Stmt], m: &mut Module, mods: &mut Vec<Rc<str>>, diags: &mut Vec<Diag>) {
+fn collect_imports(src: &str, body: &[Stmt], m: &mut Module, mods: &mut Vec<Rc<str>>, diags: &mut Vec<Diag>) {
     for s in body {
         match &s.k {
             SK::Import(v) => {
@@ -244,42 +318,90 @@ fn collect_imports(body: &[Stmt], m: &mut Module, mods: &mut Vec<Rc<str>>, diags
                         }
                     } else {
                         let full = format!("{md}.{n}");
-                        if !TYPING.contains(&&**md) && !prelude::known(&full) && !prelude::known_module(&full) {
-                            diags.push(no_member(md, n, s.span));
+                        let sub = prelude::known_module(&full) || TYPING.contains(&&*full);
+                        if !TYPING.contains(&&**md) && !prelude::known(&full) && !sub {
+                            diags.push(no_member(md, n, s.span, word_at(src, s.span, n)));
                         }
-                        if prelude::known_module(&full) {
+                        if sub {
                             m.imports.insert(a.clone(), full.into());
                         }
                         m.from_imports.insert(a.clone(), (md.clone(), n.clone()));
                     }
                 }
             }
-            SK::Def(f, _) => collect_imports(&f.body, m, mods, diags),
-            SK::Class(c) => c.methods.iter().for_each(|f| collect_imports(&f.body, m, mods, diags)),
+            SK::Def(f, _) => collect_imports(src, &f.body, m, mods, diags),
+            SK::Class(c) => c.methods.iter().for_each(|f| collect_imports(src, &f.body, m, mods, diags)),
             SK::If(_, a, b) | SK::While(_, a, b) | SK::For(_, _, a, b) => {
-                collect_imports(a, m, mods, diags);
-                collect_imports(b, m, mods, diags);
+                collect_imports(src, a, m, mods, diags);
+                collect_imports(src, b, m, mods, diags);
             }
             SK::Try(a, h, b, c) => {
                 for x in [a, b, c] {
-                    collect_imports(x, m, mods, diags);
+                    collect_imports(src, x, m, mods, diags);
                 }
-                h.iter().for_each(|h| collect_imports(&h.body, m, mods, diags));
+                h.iter().for_each(|h| collect_imports(src, &h.body, m, mods, diags));
             }
             _ => {}
         }
     }
 }
 
+fn each_import(b: &[Stmt], f: &mut dyn FnMut(&Rc<str>, &[(Rc<str>, Rc<str>)])) {
+    crate::effects::each_stmt(b, &mut |s| match &s.k {
+        SK::From(m, v) => f(m, v),
+        SK::Def(d, _) => each_import(&d.body, f),
+        SK::Class(c) => c.methods.iter().for_each(|d| each_import(&d.body, f)),
+        _ => {}
+    })
+}
 fn unknown_module(m: &str, s: Span) -> Diag {
     let have = prelude::MODULES.iter().map(|x| x.0).filter(|x| *x != "builtins").collect::<Vec<_>>().join(", ");
-    Diag::err("E203", s, format!("no module named `{m}`")).hint(format!("available: {have}"))
+    let top = m.split('.').next().unwrap_or(m);
+    // What to do instead of modules that models reach for out of habit.
+    let instead = match top {
+        "numpy" => "use lists and comprehensions; loops are compiled, so they are fast",
+        "pandas" | "polars" => "use the csv module with lists of dicts or dataclasses",
+        "requests" | "urllib" | "http" | "socket" | "httpx" | "aiohttp" | "ssl" | "smtplib" => "programs have no network access; pass the data in through stdin",
+        "threading" | "asyncio" | "multiprocessing" | "concurrent" | "subprocess" => "programs run on one thread",
+        "shutil" | "glob" | "tempfile" => "use pathlib and open()",
+        "sqlite3" | "pickle" | "shelve" | "dbm" => "keep the data in a dict and save it with json",
+        "unittest" | "pytest" | "doctest" => "write `test_` functions and >>> examples; `tengwar check` runs them",
+        "array" | "scipy" | "torch" | "sklearn" | "matplotlib" | "sympy" | "networkx" | "cmath" | "zoneinfo" | "ast" | "dis" | "importlib" | "locale" | "signal" | "ctypes" | "weakref" => "",
+        _ => return Diag::err("E203", s, format!("no module named `{m}`")).hint(format!("available: {have}")),
+    };
+    let d = Diag::err("E203", s, format!("Tengwar does not have the module `{m}`"));
+    d.hint(if instead.is_empty() { format!("available: {have}") } else { instead.to_string() })
 }
-fn no_member(m: &str, n: &str, s: Span) -> Diag {
+/// Where a new import goes: before the first statement, but after a docstring.
+fn import_at(src: &str, b: &[Stmt]) -> u32 {
+    match b.first() {
+        Some(Stmt { k: SK::Expr(Expr { k: EK::Str(_), span }), .. }) => {
+            let e = span.e as usize;
+            src.get(e..).and_then(|t| t.find('\n')).map_or(src.len(), |i| e + i + 1) as u32
+        }
+        _ if src.starts_with("#!") => src.find('\n').map_or(0, |i| i + 1) as u32,
+        _ => 0,
+    }
+}
+/// The last place a whole word occurs inside a span.
+fn word_at(src: &str, s: Span, w: &str) -> Option<Span> {
+    let t = src.get(s.s as usize..(s.e as usize).min(src.len()))?;
+    let id = |c: Option<char>| c.is_some_and(|c| c.is_alphanumeric() || c == '_');
+    let i = t.rmatch_indices(w).map(|x| x.0).find(|i| !id(t[..*i].chars().next_back()) && !id(t[i + w.len()..].chars().next()))?;
+    let i = s.s + i as u32;
+    Some(Span { s: i, e: i + w.len() as u32 })
+}
+fn no_member(m: &str, n: &str, s: Span, at: Option<Span>) -> Diag {
     let names = prelude::names(m);
     let d = Diag::err("E204", s, format!("`{m}` has no `{n}`"));
     match closest(n, names.iter().map(|x| x.as_str())) {
-        Some(c) if !c.eq_ignore_ascii_case(n) => d.hint(format!("did you mean `{c}`?")),
+        Some(c) if !c.eq_ignore_ascii_case(n) => {
+            let d = d.hint(format!("did you mean `{c}`?"));
+            match at {
+                Some(at) => d.edit(at, c),
+                None => d,
+            }
+        }
         _ => d.hint(format!("it has: {}", names.join(", "))),
     }
 }
@@ -487,7 +609,7 @@ pub fn walk(e: &Expr, f: &mut dyn FnMut(&Expr)) {
             walk(a, f);
             walk(b, f)
         }
-        EK::Un(_, a) | EK::Attr(a, _) | EK::Star(a) => walk(a, f),
+        EK::Un(_, a) | EK::Attr(a, _) | EK::Star(a) | EK::YieldFrom(a) | EK::Yield(Some(a)) => walk(a, f),
         EK::And(v) | EK::Or(v) | EK::List(v) | EK::Tuple(v) | EK::Set(v) => v.iter().for_each(|x| walk(x, f)),
         EK::Cmp(a, v) => {
             walk(a, f);
@@ -581,14 +703,24 @@ impl Rs {
                 None => self.diags.push(Diag::err("E208", f.span, format!("no enclosing variable `{n}` for `nonlocal`"))),
             }
         }
-        // Defaults and decorators belong to the enclosing scope.
-        for p in &f.params {
+        // Defaults and decorators belong to the enclosing scope. A method's were read with the class body.
+        let method = f.params.iter().filter_map(|p| p.default.as_ref()).any(resolved);
+        for p in f.params.iter().filter(|_| !method) {
             if let Some(d) = &p.default {
                 self.expr(d);
             }
         }
+        if !f.wrapped.get() {
+            let main = self.m.main.clone();
+            f.wrapped.set(f.decorators.iter().any(|d| own(d, &main.body)));
+        }
         for d in &f.decorators {
             self.decorator(d);
+        }
+        if let Some(o) = self.stack.last().filter(|o| !o.is_main) {
+            let up = o.func.qual.borrow().clone().unwrap_or_else(|| o.func.name.clone());
+            let n = if f.is_lambda { "<lambda>" } else { &*f.name };
+            *f.qual.borrow_mut() = Some(format!("{up}.<locals>.{n}").into());
         }
         self.stack.push(FnCtx {
             func: f.clone(),
@@ -629,45 +761,72 @@ impl Rs {
     }
 
     fn decorator(&mut self, d: &Expr) {
-        let (n, args): (&Expr, &[Expr]) = match &d.k {
-            EK::Call(f, a, _) => (f, a),
-            _ => (d, &[]),
-        };
-        let nm = match &n.k {
-            EK::Name(n, _) => n.to_string(),
-            EK::Attr(_, n) => n.to_string(),
-            _ => String::new(),
-        };
-        let ok = ["staticmethod", "classmethod", "property", "cache", "lru_cache", "dataclass", "abstractmethod", "total_ordering", "override", "setter", "wraps", "unique"];
-        if !ok.contains(&&*nm) {
-            self.diags.push(
-                Diag::err("E205", d.span, format!("decorator `@{nm}` is not supported"))
-                    .hint(format!("supported: {}", ok[..8].join(", "))),
-            );
+        let main = self.m.main.clone();
+        if own(d, &main.body) {
+            return self.expr(d);
         }
-        args.iter().for_each(|a| self.expr(a));
+        if let EK::Call(_, a, _) = &d.k {
+            a.iter().for_each(|a| self.expr(a));
+        }
     }
 
-    fn class(&mut self, c: &Rc<Class>) {
+    fn add_class(&mut self, c: &Rc<Class>, path: &str) {
+        for i in &c.inner {
+            let p = format!("{path}.{}", i.name);
+            self.add_class(i, &p);
+            self.class_ix.insert(p.into(), self.m.classes.len() as u32 - 1);
+        }
+        *c.qual.borrow_mut() = path.into();
+        self.class_at.insert(c.id, self.m.classes.len() as u32);
+        self.m.classes.push(c.clone());
+    }
+
+    fn class_body(&mut self, c: &Rc<Class>) {
         for d in &c.decorators {
             self.decorator(d);
         }
+        let me = self.class_at.get(&c.id).copied().unwrap_or(u32::MAX);
         for b in &c.bases {
             if let EK::Name(n, _) = &b.k {
                 if matches!(&**n, "ABC" | "Enum" | "IntEnum" | "StrEnum" | "Protocol" | "NamedTuple" | "object" | "Exception" | "TypedDict") {
                     continue;
                 }
             }
-            if matches!(&b.k, EK::Attr(..)) {
-                continue;
+            // `Generic[T]`, `Base[int]`
+            let b = if let EK::Index(b, _) = &b.k { b } else { b };
+            if let EK::Name(n, r) = &b.k {
+                if matches!(&**n, "Generic" | "Protocol") {
+                    continue;
+                }
+                let near = self.m.classes.iter().take(me as usize).rposition(|k| k.name == *n);
+                if let (Some(i), false) = (near, self.class_ix.contains_key(n)) {
+                    r.set(Res::Class(i as u32));
+                    continue;
+                }
             }
             self.expr(b);
         }
-        for f in &c.fields {
-            if let Some(d) = &f.default {
-                self.expr(d);
-            }
+        c.kw.iter().for_each(|k| self.expr(&k.1));
+        let old = self.inside.replace((me, self.stack.len(), HashSet::new()));
+        let mut parts: Vec<(u32, usize, bool)> = c.fields.iter().enumerate().map(|(i, f)| (f.span.s, i, false)).collect();
+        parts.extend(c.methods.iter().enumerate().map(|(i, f)| (f.span.s, i, true)));
+        parts.sort();
+        for (_, i, method) in parts {
+            let n = if method {
+                let f = &c.methods[i];
+                f.params.iter().filter_map(|p| p.default.as_ref()).for_each(|d| self.expr(d));
+                f.decorators.iter().for_each(|d| self.decorator(d));
+                &f.name
+            } else {
+                let f = &c.fields[i];
+                f.default.iter().for_each(|d| self.expr(d));
+                &f.name
+            };
+            self.inside.as_mut().unwrap().2.insert(n.clone());
         }
+        self.inside = old;
+    }
+    fn methods(&mut self, c: &Rc<Class>) {
         for f in &c.methods {
             self.func(f, false);
         }
@@ -675,6 +834,11 @@ impl Rs {
 
     fn lookup(&mut self, n: &Rc<str>, span: Span) -> Res {
         let depth = self.stack.len();
+        if let Some((c, d, names)) = &self.inside {
+            if *d == depth && names.contains(n) {
+                return Res::Member(*c);
+            }
+        }
         if depth > 0 {
             if let Some(r) = self.lookup_fn(depth - 1, n) {
                 return r;
@@ -730,12 +894,13 @@ impl Rs {
         }
         let mut full = n.to_string();
         if self.in_lib {
-            full = n.replacen("__", ".", 1);
+            full = full_name(n).to_string();
         } else {
             if let Some((m, x)) = self.m.from_imports.get(n) {
-                full = if TYPING.contains(&&**m) { x.to_string() } else { format!("{m}.{x}") };
+                full = if TYPING.contains(&&**m) && !prelude::known(&format!("{m}.{x}")) { x.to_string() } else { format!("{m}.{x}") };
             }
         }
+        let full = prelude::alias(&full).to_string();
         if let Some(i) = self.func_ix.get(&*full) {
             return Res::Func(*i);
         }
@@ -745,22 +910,24 @@ impl Rs {
         if prelude::known(&full) || prelude::TYPE_NAMES.contains(&&*full) {
             return Res::Builtin(self.intern_builtin(&full));
         }
-        if self.m.aliases.contains_key(n) {
-            return Res::Builtin(self.intern_builtin("object"));
+        if self.m.from_imports.contains_key(n) || self.lost.contains(n) {
+            // The import itself was already reported.
+            return Res::Unresolved;
         }
         let mut d = Diag::err("E200", span, format!("`{n}` is not defined"));
         if let Some(m) = prelude::MODULES.iter().find(|(m, ..)| *m == &**n) {
-            let at = Span { s: 0, e: 0 };
+            let at = Span { s: self.import_at, e: self.import_at };
             d = Diag::err("E206", span, format!("`{}` is used but never imported", m.0)).edit(at, format!("import {}\n", m.0));
         } else if let Some(m) = prelude::home(n) {
-            let at = Span { s: 0, e: 0 };
+            let at = Span { s: self.import_at, e: self.import_at };
             d = Diag::err("E206", span, format!("`{n}` is used but never imported"))
                 .edit(at, format!("from {m} import {n}\n"));
         } else {
             let mut names: Vec<String> = self.m.globals.iter().map(|x| x.to_string()).collect();
             for c in &self.stack {
-                names.extend(c.scope.locals.iter().map(|x| x.to_string()));
+                names.extend(c.scope.locals.iter().map(|x| x.trim_end_matches('.').to_string()));
             }
+            names.extend(self.m.from_imports.keys().map(|x| x.to_string()));
             names.extend(self.func_ix.keys().chain(self.class_ix.keys()).map(|x| x.to_string()));
             names.extend(prelude::BUILTINS.iter().map(|x| x.to_string()));
             names.sort();
@@ -770,6 +937,9 @@ impl Rs {
         }
         if !self.in_lib {
             self.diags.push(d);
+        } else {
+            #[cfg(test)]
+            MISSED.with(|m| m.borrow_mut().push(n.to_string()));
         }
         Res::Unresolved
     }
@@ -809,16 +979,23 @@ impl Rs {
             SK::Def(f, n) => {
                 let top = self.stack.len() == 1 && self.stack[0].is_main;
                 if top && self.m.funcs.iter().any(|g| g.id == f.id) {
-                    return; // handled as a top-level function
+                    f.params.iter().filter_map(|p| p.default.as_ref()).for_each(|d| self.expr(d));
+                    return; // the body is handled as a top-level function
                 }
                 self.expr_t(n);
                 self.func(f, false);
             }
             SK::Class(c) => {
-                if !self.m.classes.iter().any(|x| x.id == c.id) {
-                    self.diags.push(
-                        Diag::err("E207", c.span, "classes must be defined at the top level").hint("move it out of the function"),
-                    );
+                let top = self.stack.len() == 1 && self.stack[0].is_main;
+                c.inner.iter().for_each(|i| {
+                    self.class_body(i);
+                    self.methods(i)
+                });
+                self.class_body(c);
+                if !(top && self.class_ix.get(&c.name).is_some_and(|i| self.m.classes[*i as usize].id == c.id)) {
+                    let r = self.lookup(&c.name, c.span);
+                    c.slot.set(r);
+                    self.methods(c);
                 }
             }
             SK::Return(v) | SK::Raise(v) => v.iter().for_each(|v| self.expr(v)),
@@ -885,9 +1062,6 @@ impl Rs {
         match &e.k {
             EK::Name(n, r) => {
                 let v = self.lookup(n, e.span);
-                if matches!(v, Res::Builtin(_)) && self.m.aliases.contains_key(n) {
-                    return;
-                }
                 r.set(v)
             }
             EK::Tuple(v) | EK::List(v) => v.iter().for_each(|x| self.expr_t(x)),
@@ -913,7 +1087,7 @@ impl Rs {
                 self.expr(v);
                 self.expr_t(t)
             }
-            EK::Un(_, a) | EK::Star(a) => self.expr(a),
+            EK::Un(_, a) | EK::Star(a) | EK::YieldFrom(a) | EK::Yield(Some(a)) => self.expr(a),
             EK::And(v) | EK::Or(v) | EK::List(v) | EK::Tuple(v) | EK::Set(v) => v.iter().for_each(|x| self.expr(x)),
             EK::Cmp(a, v) => {
                 self.expr(a);
@@ -942,7 +1116,8 @@ impl Rs {
                     let c = self.stack.last_mut().unwrap();
                     for n in order {
                         block.insert(n.clone(), c.scope.locals.len() as u32);
-                        c.scope.locals.push(n);
+                        // Hidden from error reports, where it would look like a variable.
+                        c.scope.locals.push(format!("{n}.").into());
                     }
                 }
                 self.stack.last_mut().unwrap().blocks.push(block);
@@ -993,8 +1168,17 @@ impl Rs {
             }
         };
         let n = root.0;
+        if let ("from_iterable", Some((m, x)), 1) = (&*parts[0], self.m.from_imports.get(n), parts.len()) {
+            // `chain.from_iterable` after `from itertools import chain`
+            if (&**m, &**x) == ("itertools", "chain") {
+                if let Some(f) = self.func_ix.get("itertools.chain_from_iterable").copied() {
+                    self.set_lib(root.1, "itertools.chain_from_iterable", 1, Res::Func(f));
+                    return true;
+                }
+            }
+        }
         let modname: Rc<str> = if self.in_lib {
-            if !prelude::known_module(n) {
+            if !prelude::known_module(n) || &**n == "builtins" {
                 return false;
             }
             n.clone()
@@ -1007,7 +1191,7 @@ impl Rs {
         if !self.stack.is_empty() && self.lookup_fn(self.stack.len() - 1, n).is_some() {
             return false;
         }
-        if TYPING.contains(&&*modname) {
+        if TYPING.contains(&&*modname) && !prelude::known(&format!("{modname}.{}", parts[0])) {
             let b = self.intern_builtin(&parts[0]);
             self.set_lib(root.1, &format!("typing.{}", parts[0]), 1, Res::Builtin(b));
             return parts.len() == 1;
@@ -1017,23 +1201,34 @@ impl Rs {
         for (i, p) in parts.iter().enumerate() {
             full.push('.');
             full.push_str(p);
-            let target = if let Some(f) = self.func_ix.get(&*full) {
+            let i = if full == "itertools.chain" && parts.get(i + 1).is_some_and(|p| &**p == "from_iterable") {
+                full.push_str("_from_iterable");
+                i + 1
+            } else {
+                i
+            };
+            let full = prelude::alias(&full);
+            let target = if let Some(f) = self.func_ix.get(full) {
                 Res::Func(*f)
-            } else if let Some(c) = self.class_ix.get(&*full) {
+            } else if let Some(c) = self.class_ix.get(full) {
                 Res::Class(*c)
-            } else if prelude::known(&full) {
-                Res::Builtin(self.intern_builtin(&full))
+            } else if prelude::known(full) {
+                Res::Builtin(self.intern_builtin(full))
             } else {
                 continue;
             };
-            self.set_lib(root.1, &full, i + 1, target);
+            self.set_lib(root.1, full, i + 1, target);
             return true;
         }
-        self.diags.push(no_member(&modname, &parts.join("."), e.span));
+        if prelude::known_module(&modname) {
+            let n = parts.join(".");
+            let at = Span { s: e.span.e - n.len() as u32, e: e.span.e };
+            self.diags.push(no_member(&modname, &n, e.span, Some(at)));
+        }
         true
     }
     fn set_lib(&mut self, cell: &Cell<Res>, full: &str, dots: usize, target: Res) {
-        let i = *self.lib_ix.entry(full.into()).or_insert_with(|| {
+        let i = *self.lib_ix.entry((full.into(), dots)).or_insert_with(|| {
             self.m.lib.push((full.into(), dots, target));
             self.m.lib.len() as u32 - 1
         });
@@ -1107,6 +1302,49 @@ pub fn each_closure(b: &[Stmt], f: &mut dyn FnMut(&Rc<Func>)) {
                 h.iter().for_each(|h| each_closure(&h.body, f))
             }
             _ => {}
+        }
+    }
+}
+
+/// How many times a function body binds each name.
+pub fn bind_counts(b: &[Stmt]) -> Vec<(Rc<str>, u32)> {
+    let (mut info, mut order) = (Info::new(), vec![]);
+    binds(b, false, &mut info, &mut order, &mut HashSet::new(), &mut HashSet::new());
+    info.into_iter().map(|(n, b)| (n, b.count)).collect()
+}
+/// Nested `def`s of a body, not those inside other functions.
+pub fn each_def(b: &[Stmt], f: &mut dyn FnMut(&Rc<Func>, &Expr)) {
+    for s in b {
+        match &s.k {
+            SK::Def(g, n) => f(g, n),
+            SK::If(_, a, b) | SK::While(_, a, b) | SK::For(_, _, a, b) => {
+                each_def(a, f);
+                each_def(b, f)
+            }
+            SK::With(_, a) => each_def(a, f),
+            SK::Match(_, c) => c.iter().for_each(|c| each_def(&c.body, f)),
+            SK::Try(a, h, b, c) => {
+                [a, b, c].iter().for_each(|x| each_def(x, f));
+                h.iter().for_each(|h| each_def(&h.body, f))
+            }
+            _ => {}
+        }
+    }
+}
+
+#[cfg(test)]
+thread_local! { static MISSED: std::cell::RefCell<Vec<String>> = Default::default(); }
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn library_is_whole() {
+        for (m, ..) in super::prelude::MODULES.iter().filter(|m| m.0 != "builtins") {
+            let names = super::prelude::names(m);
+            let src = format!("from {m} import {}\n", names.iter().filter(|n| !n.contains('.')).cloned().collect::<Vec<_>>().join(", "));
+            let (_, d) = super::build(&src);
+            assert!(d.is_empty(), "{m}: {d:?}");
+            let missed = super::MISSED.with(|m| std::mem::take(&mut *m.borrow_mut()));
+            assert!(missed.is_empty(), "{m}: {missed:?}");
         }
     }
 }

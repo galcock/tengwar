@@ -1,0 +1,24 @@
+name: test
+on:
+  push:
+    branches: [main, v1]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.14"
+      - run: cargo build --release
+      - run: python tests/tools/diff.py
+      - run: python tests/tools/diff.py --engine=interp
+      - run: python tests/tools/fuzz.py 300 1 --engine=auto
+      - run: TENGWAR_GC_STRESS=1 python tests/tools/fuzz.py 100 5000 --engine=auto

@@ -1,0 +1,19 @@
+{
+  "name": "tengwar-lang",
+  "version": "1.0.0",
+  "description": "The programming language for AI, as a WebAssembly sandbox: run, check and fix model-written Python in Node, Deno and browsers.",
+  "type": "module",
+  "main": "index.js",
+  "types": "index.d.ts",
+  "exports": {
+    ".": { "types": "./index.d.ts", "node": "./index.js", "default": "./web.js" },
+    "./core": "./core.js",
+    "./tengwar.wasm": "./tengwar.wasm"
+  },
+  "files": ["index.js", "index.d.ts", "web.js", "core.js", "tools.js", "tengwar.wasm", "README.md"],
+  "keywords": ["ai", "llm", "agents", "programming-language", "python", "sandbox", "code-interpreter", "wasm", "mcp", "tool-calling"],
+  "homepage": "https://www.tengwar.ai",
+  "repository": { "type": "git", "url": "git+https://github.com/galcock/tengwar.git", "directory": "js" },
+  "license": "MIT",
+  "engines": { "node": ">=18" }
+}

@@ -1,0 +1,254 @@
+class csv__Error(Exception):
+    pass
+
+class csv__Dialect:
+    delimiter = ","
+    quotechar = '"'
+    escapechar = None
+    doublequote = True
+    skipinitialspace = False
+    lineterminator = "\r\n"
+    quoting = 0
+    strict = False
+
+class csv__excel(csv__Dialect):
+    pass
+
+class csv__excel_tab(csv__Dialect):
+    delimiter = "\t"
+
+class csv__unix_dialect(csv__Dialect):
+    quoting = 1
+    lineterminator = "\n"
+
+class csv___State:
+    names = {}
+
+def csv___const_QUOTE_MINIMAL():
+    return 0
+
+def csv___const_QUOTE_ALL():
+    return 1
+
+def csv___const_QUOTE_NONNUMERIC():
+    return 2
+
+def csv___const_QUOTE_NONE():
+    return 3
+
+def csv___dialect(d, kw):
+    r = csv__Dialect()
+    if isinstance(d, str):
+        if d in csv___State.names:
+            d, k = csv___State.names[d]
+            kw = {**k, **kw}
+        elif d == "excel":
+            d = csv__excel
+        elif d == "excel-tab":
+            d = csv__excel_tab
+        elif d == "unix":
+            d = csv__unix_dialect
+        else:
+            raise csv__Error("unknown dialect")
+    if d is not None:
+        for k in ("delimiter", "quotechar", "escapechar", "doublequote", "skipinitialspace", "lineterminator", "quoting", "strict"):
+            if hasattr(d, k):
+                setattr(r, k, getattr(d, k))
+    for k, v in kw.items():
+        if not hasattr(csv__Dialect, k):
+            raise TypeError(f"this function got an unexpected keyword argument '{k}'")
+        setattr(r, k, v)
+    if not isinstance(r.delimiter, str) or len(r.delimiter) != 1:
+        raise TypeError('"delimiter" must be a 1-character string')
+    return r
+
+def csv__register_dialect(name, dialect=None, **kw):
+    csv___State.names[name] = (dialect, kw)
+
+def csv__list_dialects():
+    return ["excel", "excel-tab", "unix"] + list(csv___State.names)
+
+class csv__reader:
+    def __init__(self, lines, dialect=None, **kw):
+        self.dialect = csv___dialect(dialect, kw)
+        self.line_num = 0
+        self._it = iter(lines)
+        self._run = self._rows()
+
+    def __iter__(self):
+        return self
+
+    def __next__(self):
+        return next(self._run)
+
+    def _rows(self):
+        d = self.dialect
+        delim, quote, esc = d.delimiter, d.quotechar, d.escapechar
+        num = d.quoting == 2
+        row, buf, inq, was, start = [], [], False, False, True
+        for line in self._it:
+            self.line_num += 1
+            if not isinstance(line, str):
+                raise csv__Error(f"iterator should return strings, not {type(line).__name__} (the file should be opened in text mode)")
+            if not inq and quote not in line and esc is None and not num and not d.skipinitialspace:
+                line = line.rstrip("\r\n")
+                yield line.split(delim) if line else []
+                continue
+            i, n = 0, len(line)
+            while i < n:
+                c = line[i]
+                i += 1
+                if inq:
+                    if c == esc and i < n:
+                        buf.append(line[i])
+                        i += 1
+                    elif c == quote:
+                        if d.doublequote and i < n and line[i] == quote:
+                            buf.append(quote)
+                            i += 1
+                        else:
+                            inq = False
+                    else:
+                        j = line.find(quote, i)
+                        if j < 0 or esc is not None:
+                            j = i if esc is not None else n
+                        buf.append(line[i - 1:j])
+                        i = j
+                elif c == delim:
+                    t = "".join(buf)
+                    row.append(float(t) if num and not was else t)
+                    buf, was, start = [], False, True
+                elif c in "\r\n":
+                    if line[i - 1:].strip("\r\n"):
+                        raise csv__Error("new-line character seen in unquoted field - do you need to open the file with newline=''?")
+                    break
+                elif c == quote and start and d.quoting != 3:
+                    inq = was = True
+                    start = False
+                elif c == esc and i < n:
+                    buf.append(line[i])
+                    i += 1
+                    start = False
+                elif c == " " and start and d.skipinitialspace:
+                    pass
+                else:
+                    buf.append(c)
+                    start = False
+            if inq:
+                continue
+            if row or buf or was:
+                t = "".join(buf)
+                row.append(float(t) if num and not was else t)
+            yield row
+            row, buf, was, start = [], [], False, True
+        if inq:
+            if d.strict:
+                raise csv__Error("unexpected end of data")
+            row.append("".join(buf))
+            yield row
+
+class csv__writer:
+    def __init__(self, f, dialect=None, **kw):
+        self._f = f
+        self.dialect = csv___dialect(dialect, kw)
+
+    def writerow(self, row):
+        d = self.dialect
+        q, delim, esc = d.quotechar, d.delimiter, d.escapechar
+        out = []
+        for x in row:
+            t = "" if x is None else repr(x) if isinstance(x, float) else str(x)
+            need = d.quoting == 1 or d.quoting == 2 and not isinstance(x, (int, float))
+            if not need and d.quoting != 3:
+                need = delim in t or q in t or "\n" in t or "\r" in t or esc is not None and esc in t
+            if need:
+                if esc is not None and not d.doublequote:
+                    t = t.replace(esc, esc + esc).replace(q, esc + q)
+                else:
+                    t = t.replace(q, q + q)
+                t = q + t + q
+            elif d.quoting == 3 and (delim in t or q in t or "\n" in t or "\r" in t):
+                if esc is None:
+                    raise csv__Error("need to escape, but no escapechar set")
+                t = "".join([esc + c if c in (delim, q, esc, "\n", "\r") else c for c in t])
+            out.append(t)
+        if len(out) == 1 and not out[0]:
+            if d.quoting == 3:
+                raise csv__Error("single empty field record must be quoted")
+            out[0] = q + q
+        return self._f.write(delim.join(out) + d.lineterminator)
+
+    def writerows(self, rows):
+        for r in rows:
+            self.writerow(r)
+
+class csv__DictReader:
+    def __init__(self, f, fieldnames=None, restkey=None, restval=None, dialect=None, **kw):
+        self._names = fieldnames
+        self.restkey = restkey
+        self.restval = restval
+        self.reader = csv__reader(f, dialect, **kw)
+
+    @property
+    def fieldnames(self):
+        if self._names is None:
+            self._names = next(self.reader, None)
+        return self._names
+
+    @fieldnames.setter
+    def fieldnames(self, v):
+        self._names = v
+
+    @property
+    def line_num(self):
+        return self.reader.line_num
+
+    def __iter__(self):
+        return self
+
+    def __next__(self):
+        names = self.fieldnames
+        row = next(self.reader)
+        while not row:
+            row = next(self.reader)
+        d = dict(zip(names, row))
+        if len(names) < len(row):
+            d[self.restkey] = row[len(names):]
+        for k in names[len(row):]:
+            d[k] = self.restval
+        return d
+
+class csv__DictWriter:
+    def __init__(self, f, fieldnames, restval="", extrasaction="raise", dialect=None, **kw):
+        self.fieldnames = fieldnames
+        self.restval = restval
+        self.extrasaction = extrasaction
+        self.writer = csv__writer(f, dialect, **kw)
+
+    def writeheader(self):
+        return self.writer.writerow(self.fieldnames)
+
+    def _row(self, d):
+        if self.extrasaction == "raise":
+            bad = [k for k in d if k not in self.fieldnames]
+            if bad:
+                raise ValueError("dict contains fields not in fieldnames: " + ", ".join([repr(x) for x in bad]))
+        return [d.get(k, self.restval) for k in self.fieldnames]
+
+    def writerow(self, d):
+        return self.writer.writerow(self._row(d))
+
+    def writerows(self, rows):
+        for d in rows:
+            self.writerow(d)
+
+class csv__Sniffer:
+    def sniff(self, sample, delimiters=None):
+        rows = [l for l in sample.splitlines() if l]
+        for c in delimiters or ",\t;| :":
+            n = {l.count(c) for l in rows}
+            if len(n) == 1 and n != {0}:
+                d = csv__Dialect()
+                d.delimiter = c
+                return d
+        raise csv__Error("Could not determine delimiter")

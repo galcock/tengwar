@@ -1,0 +1,20 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.galcock/tengwar",
+  "title": "Tengwar",
+  "description": "Run, check and fix Python code in a sandbox. Finds bugs with types and random tests.",
+  "version": "1.0.0",
+  "websiteUrl": "https://www.tengwar.ai",
+  "repository": { "url": "https://github.com/galcock/tengwar", "source": "github" },
+  "packages": [
+    {
+      "registryType": "pypi",
+      "identifier": "tengwar",
+      "version": "1.0.0",
+      "runtimeHint": "uvx",
+      "transport": { "type": "stdio" },
+      "packageArguments": [{ "type": "positional", "value": "mcp" }]
+    }
+  ],
+  "remotes": [{ "type": "streamable-http", "url": "https://www.tengwar.ai/mcp" }]
+}

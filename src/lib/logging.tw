@@ -1,0 +1,338 @@
+class logging___State:
+    names = {10: "DEBUG", 20: "INFO", 30: "WARNING", 40: "ERROR", 50: "CRITICAL", 0: "NOTSET"}
+    loggers = {}
+    off = 0
+    start = time.time()
+
+def logging___const_DEBUG():
+    return 10
+
+def logging___const_INFO():
+    return 20
+
+def logging___const_WARNING():
+    return 30
+
+def logging___const_WARN():
+    return 30
+
+def logging___const_ERROR():
+    return 40
+
+def logging___const_CRITICAL():
+    return 50
+
+def logging___const_FATAL():
+    return 50
+
+def logging___const_NOTSET():
+    return 0
+
+def logging___level(v):
+    if isinstance(v, str):
+        for n, t in logging___State.names.items():
+            if t == v:
+                return n
+        raise ValueError(f"Unknown level: {v!r}")
+    return v
+
+def logging__getLevelName(v):
+    if isinstance(v, str):
+        for n, t in logging___State.names.items():
+            if t == v:
+                return n
+    return logging___State.names.get(v, f"Level {v}")
+
+def logging__addLevelName(n, name):
+    logging___State.names[n] = name
+
+def logging__disable(level=50):
+    logging___State.off = level
+
+class logging__LogRecord:
+    def __init__(self, name, level, pathname, lineno, msg, args, exc_info, func=None, sinfo=None):
+        self.name = name
+        self.levelno = level
+        self.levelname = logging__getLevelName(level)
+        self.pathname = pathname
+        self.filename = pathname
+        self.module = pathname
+        self.lineno = lineno
+        self.funcName = func
+        self.msg = msg
+        self.args = args[0] if len(args) == 1 and isinstance(args[0], dict) and args[0] else args
+        self.exc_info = exc_info
+        self.exc_text = None
+        self.created = time.time()
+        self.msecs = self.created % 1 * 1000
+        self.relativeCreated = (self.created - logging___State.start) * 1000
+        self.process = os.getpid()
+        self.processName = "MainProcess"
+        self.thread = 0
+        self.threadName = "MainThread"
+
+    def getMessage(self):
+        m = str(self.msg)
+        return m % self.args if self.args else m
+
+class logging__Formatter:
+    def __init__(self, fmt=None, datefmt=None, style="%", validate=True):
+        self._fmt = fmt or {"%": "%(message)s", "{": "{message}", "$": "$message"}[style]
+        self.datefmt = datefmt
+        self.style = style
+
+    def formatTime(self, r, datefmt=None):
+        t = datetime__datetime.fromtimestamp(r.created)
+        if datefmt:
+            return t.strftime(datefmt)
+        return t.strftime("%Y-%m-%d %H:%M:%S") + f",{int(r.msecs):03d}"
+
+    def formatException(self, e):
+        return f"Traceback (most recent call last):\n{type(e[1]).__name__}: {e[1]}"
+
+    def format(self, r):
+        r.message = r.getMessage()
+        if "asctime" in self._fmt:
+            r.asctime = self.formatTime(r, self.datefmt)
+        d = vars(r)
+        t = self._fmt % d if self.style == "%" else self._fmt.format(**d) if self.style == "{" else string__Template(self._fmt).substitute(d)
+        if r.exc_info and r.exc_info[1] is not None:
+            t += "\n" + self.formatException(r.exc_info)
+        return t
+
+class logging__Filter:
+    def __init__(self, name=""):
+        self.name = name
+
+    def filter(self, r):
+        return not self.name or r.name == self.name or r.name.startswith(self.name + ".")
+
+class logging___Filters:
+    def addFilter(self, f):
+        if f not in self.filters:
+            self.filters.append(f)
+
+    def removeFilter(self, f):
+        if f in self.filters:
+            self.filters.remove(f)
+
+    def _pass(self, r):
+        return all((f.filter(r) if hasattr(f, "filter") else f(r)) for f in self.filters)
+
+class logging__Handler(logging___Filters):
+    def __init__(self, level=0):
+        self.level = logging___level(level)
+        self.formatter = None
+        self.filters = []
+        self.name = None
+
+    def setLevel(self, v):
+        self.level = logging___level(v)
+
+    def setFormatter(self, f):
+        self.formatter = f
+
+    def format(self, r):
+        return (self.formatter or logging__Formatter()).format(r)
+
+    def handle(self, r):
+        ok = self._pass(r)
+        if ok:
+            self.emit(r)
+        return ok
+
+    def emit(self, r):
+        raise NotImplementedError("emit must be implemented by Handler subclasses")
+
+    def flush(self):
+        pass
+
+    def close(self):
+        pass
+
+class logging__NullHandler(logging__Handler):
+    def emit(self, r):
+        pass
+
+class logging__StreamHandler(logging__Handler):
+    terminator = "\n"
+
+    def __init__(self, stream=None):
+        super().__init__()
+        self.stream = sys.stderr if stream is None else stream
+
+    def emit(self, r):
+        self.stream.write(self.format(r) + self.terminator)
+
+    def setStream(self, s):
+        old, self.stream = self.stream, s
+        return old
+
+class logging__FileHandler(logging__StreamHandler):
+    def __init__(self, filename, mode="a", encoding=None, delay=False, errors=None):
+        super().__init__(open(filename, mode))
+        self.baseFilename = filename
+
+    def emit(self, r):
+        super().emit(r)
+        self.stream.flush()
+
+    def close(self):
+        self.stream.close()
+
+class logging__Logger(logging___Filters):
+    def __init__(self, name, level=0):
+        self.name = name
+        self.level = logging___level(level)
+        self.parent = None
+        self.propagate = True
+        self.handlers = []
+        self.filters = []
+        self.disabled = False
+
+    def setLevel(self, v):
+        self.level = logging___level(v)
+
+    def getEffectiveLevel(self):
+        l = self
+        while l:
+            if l.level:
+                return l.level
+            l = l.parent
+        return 0
+
+    def isEnabledFor(self, v):
+        return not self.disabled and v > logging___State.off and v >= self.getEffectiveLevel() or False
+
+    def addHandler(self, h):
+        if h not in self.handlers:
+            self.handlers.append(h)
+
+    def removeHandler(self, h):
+        if h in self.handlers:
+            self.handlers.remove(h)
+
+    def hasHandlers(self):
+        l = self
+        while l:
+            if l.handlers:
+                return True
+            l = l.parent if l.propagate else None
+        return False
+
+    def getChild(self, suffix):
+        return logging__getLogger(suffix if self.name == "root" else self.name + "." + suffix)
+
+    def log(self, level, msg, *args, exc_info=None, extra=None, stack_info=False, stacklevel=1):
+        if not self.isEnabledFor(level):
+            return
+        if exc_info:
+            exc_info = (type(exc_info), exc_info, None) if isinstance(exc_info, BaseException) else sys.exc_info()
+        r = logging__LogRecord(self.name, level, "main", 0, msg, args, exc_info)
+        for k, v in (extra or {}).items():
+            setattr(r, k, v)
+        self.handle(r)
+
+    def handle(self, r):
+        if not self._pass(r):
+            return
+        l = self
+        any = False
+        while l:
+            for h in l.handlers:
+                any = True
+                if r.levelno >= h.level:
+                    h.handle(r)
+            l = l.parent if l.propagate else None
+        if not any and r.levelno >= 30:
+            sys.stderr.write(r.getMessage() + "\n")
+
+    def debug(self, msg, *a, **k):
+        self.log(10, msg, *a, **k)
+
+    def info(self, msg, *a, **k):
+        self.log(20, msg, *a, **k)
+
+    def warning(self, msg, *a, **k):
+        self.log(30, msg, *a, **k)
+
+    def warn(self, msg, *a, **k):
+        self.log(30, msg, *a, **k)
+
+    def error(self, msg, *a, **k):
+        self.log(40, msg, *a, **k)
+
+    def critical(self, msg, *a, **k):
+        self.log(50, msg, *a, **k)
+
+    def exception(self, msg, *a, exc_info=True, **k):
+        self.log(40, msg, *a, exc_info=exc_info, **k)
+
+    def __repr__(self):
+        return f"<Logger {self.name} ({logging__getLevelName(self.getEffectiveLevel())})>"
+
+def logging__getLogger(name=None):
+    d = logging___State.loggers
+    if "root" not in d:
+        d["root"] = logging__Logger("root", 30)
+    if not name:
+        return d["root"]
+    if name not in d:
+        l = logging__Logger(name)
+        up = name
+        l.parent = d["root"]
+        while "." in up:
+            up = up.rpartition(".")[0]
+            if up in d:
+                l.parent = d[up]
+                break
+        for n, o in d.items():
+            if n.startswith(name + ".") and (o.parent.name == "root" or name.startswith(o.parent.name + ".")):
+                o.parent = l
+        d[name] = l
+    return d[name]
+
+def logging__basicConfig(*, filename=None, filemode="a", format=None, datefmt=None, style="%", level=None, stream=None, handlers=None, force=False, encoding=None, errors=None):
+    root = logging__getLogger()
+    if force:
+        root.handlers.clear()
+    if not root.handlers:
+        if handlers is None:
+            handlers = [logging__FileHandler(filename, filemode) if filename else logging__StreamHandler(stream)]
+        f = logging__Formatter(format or {"%": "%(levelname)s:%(name)s:%(message)s", "{": "{levelname}:{name}:{message}", "$": "${levelname}:${name}:${message}"}[style], datefmt, style)
+        for h in handlers:
+            if h.formatter is None:
+                h.setFormatter(f)
+            root.addHandler(h)
+        if level is not None:
+            root.setLevel(level)
+
+def logging___root():
+    r = logging__getLogger()
+    if not r.handlers:
+        logging__basicConfig()
+    return r
+
+def logging__log(level, msg, *a, **k):
+    logging___root().log(level, msg, *a, **k)
+
+def logging__debug(msg, *a, **k):
+    logging___root().log(10, msg, *a, **k)
+
+def logging__info(msg, *a, **k):
+    logging___root().log(20, msg, *a, **k)
+
+def logging__warning(msg, *a, **k):
+    logging___root().log(30, msg, *a, **k)
+
+def logging__error(msg, *a, **k):
+    logging___root().log(40, msg, *a, **k)
+
+def logging__critical(msg, *a, **k):
+    logging___root().log(50, msg, *a, **k)
+
+def logging__exception(msg, *a, exc_info=True, **k):
+    logging___root().log(40, msg, *a, exc_info=exc_info, **k)
+
+def logging__shutdown():
+    pass

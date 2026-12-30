@@ -70,10 +70,9 @@ def math__isclose(a: float, b: float, rel_tol: float = 1e-09, abs_tol: float = 0
     return d <= rel_tol * abs(b) or d <= rel_tol * abs(a) or d <= abs_tol
 
 def math__dist(p, q) -> float:
-    t = 0.0
-    for a, b in zip(p, q):
-        t += (a - b) * (a - b)
-    return math.sqrt(t)
+    if len(p) != len(q):
+        raise ValueError("both points must have the same number of dimensions")
+    return math._norm([float(a - b) for a, b in zip(p, q)])
 
 def math__degrees(x: float) -> float:
     return x * (180.0 / math.pi)

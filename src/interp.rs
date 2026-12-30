@@ -5,20 +5,38 @@ use crate::ast::*;
 use crate::classes::*;
 use crate::host;
 use crate::num::*;
+use crate::objects::{dec_name, known_dec};
+use crate::stdlib::*;
 use crate::prelude;
 use crate::value::*;
 use num_bigint::BigInt;
 use num_integer::Integer;
 use num_traits::{One, Pow, Signed, ToPrimitive, Zero};
 use std::cell::{Cell, RefCell};
+use crate::mem::STOP;
 use std::cmp::Ordering;
-use std::collections::{HashMap, VecDeque};
+use std::sync::atomic::Ordering::Relaxed;
+use std::collections::VecDeque;
+use crate::value::HashMap;
 use std::rc::Rc;
+
+/// Built-in functions with a short cut, see `short_cut`.
+#[derive(Clone, Copy, PartialEq)]
+enum Q {
+    No,
+    Len,
+    Abs,
+    Max,
+    Min,
+    Range,
+    Ord,
+    Sqrt,
+}
 
 pub struct Frame {
     pub l: Vec<V>,
-    free: Rc<Vec<V>>,
-    f: Rc<Func>,
+    pub free: Rc<Vec<V>>,
+    pub f: Rc<Func>,
 }
 
 pub struct Tr {
@@ -30,16 +48,37 @@ pub struct ExcI {
     pub obj: V,
     pub span: Span,
     pub trace: Vec<Tr>,
+    /// Comes from a `raise` in the program, not from an operation that failed.
+    pub raised: bool,
+    /// Both sides of the comparison an `assert` found false.
+    pub sides: Option<(String, String)>,
 }
 pub enum Stop {
     Exc(Box<ExcI>),
-    Exit(i32),
-    /// Step budget used up.
-    Budget,
+    /// The program ends here: see `halted`. Kept out of the value so that results stay small.
+    Halt,
+}
+thread_local! { static HALT: Cell<Option<i32>> = const { Cell::new(None) }; }
+pub fn exit(code: i32) -> Stop {
+    HALT.set(Some(code));
+    Stop::Halt
+}
+/// Step budget used up.
+pub fn spent() -> Stop {
+    HALT.set(None);
+    Stop::Halt
+}
+/// Go on ending as before, after code that ran on the way out.
+pub fn resume_halt(why: Option<i32>) {
+    HALT.set(why)
+}
+/// Why the program ends: `Some` exit code, or `None` when the budget is used up.
+pub fn halted() -> Option<i32> {
+    HALT.get()
 }
 pub type R<T> = Result<T, Stop>;
 
-enum Flow {
+pub enum Flow {
     Next,
     Break,
     Continue,
@@ -50,22 +89,59 @@ pub struct Interp {
     pub m: Rc<Module>,
     pub cs: Rc<Classes>,
     pub g: Vec<V>,
-    funcs: Vec<V>,
-    classes: Vec<V>,
+    pub(crate) funcs: Vec<V>,
+    pub(crate) classes: Vec<V>,
     builtins: Vec<V>,
-    statics: Vec<Vec<V>>,
-    memo: HashMap<u32, Dict>,
+    codes: Vec<Q>,
+    pub(crate) statics: Vec<Vec<V>>,
+    memo: HashMap<u32, Memo>,
+    /// Default arguments of plain functions, made once when the `def` runs.
+    defaults: HashMap<u32, Rc<Vec<V>>>,
+    /// What `__name__` says.
+    pub name: &'static str,
     pub steps: u64,
     pub max_steps: u64,
-    depth: usize,
+    pub(crate) depth: usize,
     pub max_depth: usize,
-    tries: usize,
-    handling: Vec<V>,
-    rng: Mt,
+    pub(crate) tries: usize,
+    pub(crate) handling: Vec<V>,
+    pub(crate) rng: Mt,
+    /// Statements with a `yield` inside, by function.
+    pub(crate) marks: HashMap<u32, Rc<std::collections::HashSet<*const Stmt>>>,
+    /// What methods use from the function around their class, by class and function.
+    pub(crate) cfree: HashMap<(u32, u32), Rc<Vec<V>>>,
+    pub(crate) nothing: Rc<Vec<V>>,
+    /// Class variables a class did not declare.
+    pub(crate) cattrs: HashMap<(u32, Rc<str>), V>,
+    /// Attributes set on functions, by address.
+    pub(crate) fattrs: HashMap<usize, (V, Vec<(Rc<str>, V)>)>,
+    /// Some class variable has a `__set__`.
+    pub(crate) descs: bool,
+    pub(crate) finfo: HashMap<(u32, Rc<str>), crate::objects::FieldInfo>,
+    pub(crate) class_ids: HashMap<u32, u32>,
+    /// Classes whose statement has run.
+    pub(crate) ran: std::collections::HashSet<u32>,
+    /// Classes whose body is running.
+    pub(crate) body_of: Vec<u32>,
+    /// Containers being printed, to stop at one that holds itself.
+    printing: Vec<*const u8>,
+    /// What `deepcopy` has copied so far.
+    copied: Vec<(V, V)>,
+    pub(crate) regexes: crate::re::Cache,
+    /// Library values that are worked out when first used: the function that makes each, then the value.
+    consts: HashMap<Rc<str>, (u32, Option<V>)>,
+    /// Where `sys.stdout` and `sys.stderr` go instead.
+    pub(crate) redirect: [Option<V>; 2],
+}
+#[derive(Default)]
+pub(crate) struct Memo {
+    d: Dict,
+    hits: i64,
+    misses: i64,
 }
 
 thread_local! { static CUR: Cell<*mut Interp> = const { Cell::new(std::ptr::null_mut()) }; }
-fn cur() -> Option<&'static mut Interp> {
+pub fn cur() -> Option<&'static mut Interp> {
     CUR.with(|c| unsafe { c.get().as_mut() })
 }
 
@@ -79,18 +155,23 @@ pub fn key_eq(a: &V, b: &V) -> bool {
 pub fn obj_hash(v: &V) -> i64 {
     let (V::Obj(o), Some(i)) = (v, cur()) else { return 0 };
     if let Some((f, ..)) = i.cs.method(o.class, "__hash__") {
-        return match i.call_user(&f, &Rc::new(vec![]), vec![v.clone()], vec![], Span::default()) {
+        let free = i.mfree(i.cs.method(o.class, "__hash__").unwrap().2, &f);
+        return match i.call_user(&f, &free, vec![v.clone()], vec![], Span::default()) {
             Ok(V::Int(h)) => h,
+            Ok(b @ V::Big(_)) => hash_i64(&b),
             _ => 0,
         };
     }
-    if i.cs.v[o.class as usize].dataclass {
-        return hash_i64(&tuple(o.f.borrow().clone()));
+    if let Some(x) = i.inner(v) {
+        return hash_i64(&x);
+    }
+    if i.cs.v[o.class as usize].dataclass && !i.cs.v[o.class as usize].no_eq {
+        return hash_i64(&i.compared_fields(o));
     }
     Rc::as_ptr(o) as *const u8 as i64 >> 4
 }
 
-const NOSPAN: Span = Span { s: 0, e: 0 };
+pub const NOSPAN: Span = Span { s: 0, e: 0 };
 
 impl Interp {
     pub fn new(m: Rc<Module>, cs: Rc<Classes>) -> Interp {
@@ -100,6 +181,20 @@ impl Interp {
             g: vec![V::Undef; m.globals.len()],
             funcs: m.funcs.iter().map(|f| fv(FnV::User { f: f.clone(), free: none.clone(), bound: None, defs: none.clone() })).collect(),
             classes: (0..cs.v.len() as u32).map(|i| fv(FnV::Class(i))).collect(),
+            codes: m
+                .builtins
+                .iter()
+                .map(|b| match &**b {
+                    "len" => Q::Len,
+                    "abs" => Q::Abs,
+                    "max" => Q::Max,
+                    "min" => Q::Min,
+                    "range" => Q::Range,
+                    "ord" => Q::Ord,
+                    "math.sqrt" => Q::Sqrt,
+                    _ => Q::No,
+                })
+                .collect(),
             builtins: m
                 .builtins
                 .iter()
@@ -112,71 +207,111 @@ impl Interp {
                 })
                 .collect(),
             statics: vec![],
-            memo: HashMap::new(),
+            memo: HashMap::default(),
+            defaults: HashMap::default(),
+            name: "__main__",
             steps: 0,
             max_steps: u64::MAX,
             depth: 0,
             max_depth: 1000,
             tries: 0,
             handling: vec![],
-            rng: Mt::new(0x5eed),
+            rng: Mt::new(host::with(|h| h.seed())),
+            marks: HashMap::default(),
+            cfree: HashMap::default(),
+            nothing: none,
+            cattrs: HashMap::default(),
+            fattrs: HashMap::default(),
+            descs: false,
+            finfo: HashMap::default(),
+            class_ids: cs.v.iter().enumerate().filter_map(|(i, c)| c.decl.as_ref().map(|d| (d.id, i as u32))).collect(),
+            ran: Default::default(),
+            body_of: vec![],
+            printing: vec![],
+            copied: vec![],
+            regexes: Default::default(),
+            consts: HashMap::default(),
+            redirect: [None, None],
             m,
             cs,
         }
+        .with_library()
+    }
+    /// Library functions whose names say how they are to be used.
+    fn with_library(mut self) -> Interp {
+        for (i, f) in self.m.funcs.iter().enumerate().filter(|(_, f)| f.span.s >= self.m.user_len) {
+            let Some((m, n)) = f.name.split_once("__") else { continue };
+            if let Some(n) = n.strip_prefix("_const_") {
+                self.consts.insert(format!("{m}.{n}").into(), (i as u32, None));
+            } else if let Some(n) = n.strip_prefix("_lazy_") {
+                // Compiled code builds whole lists; here, items come one at a time.
+                let name = format!("{m}__{n}");
+                if let Some(k) = self.m.funcs.iter().position(|f| *f.name == *name) {
+                    self.funcs[k] = self.funcs[i].clone();
+                }
+            }
+        }
+        self
     }
 
     /// Run the top-level code.
     pub fn run_main(&mut self) -> R<()> {
+        let mut fr = self.begin()?;
+        self.top(&self.m.main.clone().body, &mut fr)
+    }
+    /// Set up a top-level frame without running anything in it.
+    pub fn begin(&mut self) -> R<Frame> {
         self.enter();
         let main = self.m.main.clone();
         let n = main.scope.borrow().locals.len();
-        let mut fr = Frame { l: vec![V::Undef; n], free: Rc::new(vec![]), f: main.clone() };
-        self.init_statics(&mut fr)?;
-        match self.block(&main.body, &mut fr) {
+        let mut fr = Frame { l: vec![V::Undef; n], free: Rc::new(vec![]), f: main };
+        if self.statics.is_empty() {
+            self.statics = self.cs.v.iter().map(|c| vec![V::Undef; c.statics.len()]).collect();
+            // The library's own classes exist from the start.
+            let m = self.m.clone();
+            for c in m.classes.iter().filter(|c| c.span.s >= m.user_len) {
+                self.run_class(c, &mut fr)?;
+            }
+            for (i, f) in m.funcs.iter().enumerate().filter(|(_, f)| f.span.s >= m.user_len) {
+                if f.name.ends_with("___init") {
+                    self.call(&self.funcs[i].clone(), vec![], vec![], NOSPAN)?;
+                }
+            }
+        }
+        Ok(fr)
+    }
+    /// Members of an enum.
+    pub fn static_values(&self, c: u32) -> Vec<V> {
+        self.members(c)
+    }
+    /// Run some top-level statements.
+    pub fn top(&mut self, b: &[Stmt], fr: &mut Frame) -> R<()> {
+        match self.block(b, fr) {
             Ok(_) => Ok(()),
-            Err(e) => Err(self.traced(e, &fr)),
+            Err(e) => Err(self.traced(e, fr)),
         }
     }
     pub fn enter(&mut self) {
         CUR.with(|c| c.set(self as *mut _));
-    }
-    fn init_statics(&mut self, fr: &mut Frame) -> R<()> {
-        let cs = self.cs.clone();
-        for (ci, c) in cs.v.iter().enumerate() {
-            self.statics.push(vec![V::Undef; c.statics.len()]);
-            let mut auto = 0;
-            for (i, (n, e)) in c.statics.iter().enumerate() {
-                let is_auto = matches!(&e.k, EK::Call(f, a, _) if a.is_empty() && matches!(&f.k, EK::Name(n, _) if &**n == "auto"));
-                let v = if is_auto { V::Int(auto + 1) } else { self.eval(e, fr)? };
-                if let V::Int(i) = v {
-                    auto = i;
-                }
-                self.statics[ci][i] = if c.is_enum {
-                    V::Obj(Rc::new(ObjO { class: ci as u32, f: RefCell::new(vec![s(&**n), v]) }))
-                } else {
-                    v
-                };
-            }
-        }
-        Ok(())
     }
 
     // -------------------------------------------------------------- errors
 
     pub fn err<T>(&mut self, name: &str, msg: impl Into<String>, span: Span) -> R<T> {
         let class = self.cs.exc(name);
-        let obj = V::Obj(Rc::new(ObjO { class, f: RefCell::new(vec![tuple(vec![s(msg.into())])]) }));
-        Err(self.raise(obj, span))
+        let msg = msg.into();
+        let o = obj(class, vec![tuple(if msg.is_empty() { vec![] } else { vec![s(msg)] })]);
+        Err(self.raise(o, span, false))
     }
-    fn host_err<T>(&mut self, e: String, span: Span) -> R<T> {
+    pub(crate) fn host_err<T>(&mut self, e: String, span: Span) -> R<T> {
         let (n, m) = e.split_once(':').unwrap_or(("OSError", &e));
         self.err(n, m, span)
     }
-    fn raise(&mut self, obj: V, span: Span) -> Stop {
-        Stop::Exc(Box::new(ExcI { obj, span, trace: vec![] }))
+    pub(crate) fn raise(&mut self, obj: V, span: Span, raised: bool) -> Stop {
+        Stop::Exc(Box::new(ExcI { obj, span, trace: vec![], raised, sides: None }))
     }
     /// Record where a frame was when an error nobody catches passed through it.
-    fn traced(&mut self, e: Stop, fr: &Frame) -> Stop {
+    pub(crate) fn traced(&mut self, e: Stop, fr: &Frame) -> Stop {
         if self.tries > 0 {
             return e;
         }
@@ -188,7 +323,7 @@ impl Interp {
                     V::Cell(c) => c.borrow().clone(),
                     v => v.clone(),
                 };
-                if matches!(v, V::Undef | V::Fn(_)) || locals.len() >= 12 {
+                if matches!(v, V::Undef | V::Fn(_)) || locals.len() >= 12 || n.ends_with('.') {
                     return;
                 }
                 let r = me.short(&v);
@@ -244,7 +379,7 @@ impl Interp {
 
     // ---------------------------------------------------------- statements
 
-    fn block(&mut self, b: &[Stmt], fr: &mut Frame) -> R<Flow> {
+    pub(crate) fn block(&mut self, b: &[Stmt], fr: &mut Frame) -> R<Flow> {
         for s in b {
             match self.stmt(s, fr)? {
                 Flow::Next => {}
@@ -254,46 +389,122 @@ impl Interp {
         Ok(Flow::Next)
     }
 
-    fn tick(&mut self) -> R<()> {
+    /// Whether a condition holds. `sp` is where to report that it is neither true nor false.
+    pub(crate) fn test(&mut self, e: &Expr, fr: &mut Frame, sp: Span) -> R<bool> {
+        match &e.k {
+            EK::Cmp(a, v) => {
+                if let [(op, b)] = &v[..] {
+                    let l = self.operand(a, fr)?;
+                    let r = self.operand(b, fr)?;
+                    let t = self.cmp(*op, &l, &r, e.span);
+                    done(l);
+                    done(r);
+                    return t;
+                }
+                Ok(self.compared(a, v, fr, e.span)?.is_none())
+            }
+            EK::Un(UnOp::Not, a) => Ok(!self.test(a, fr, e.span)?),
+            EK::And(v) => {
+                for x in v {
+                    if !self.test(x, fr, x.span)? {
+                        return Ok(false);
+                    }
+                }
+                Ok(true)
+            }
+            EK::Or(v) => {
+                for x in v {
+                    if self.test(x, fr, x.span)? {
+                        return Ok(true);
+                    }
+                }
+                Ok(false)
+            }
+            _ => {
+                let v = self.eval(e, fr)?;
+                self.truthy(&v, sp)
+            }
+        }
+    }
+
+    /// Evaluate a comparison chain. When it is false, give the two values that made it so.
+    fn compared(&mut self, a: &Expr, v: &[(CmpOp, Expr)], fr: &mut Frame, sp: Span) -> R<Option<(V, V)>> {
+        let mut l = self.eval(a, fr)?;
+        for (op, b) in v {
+            let r = self.eval(b, fr)?;
+            if !self.cmp(*op, &l, &r, sp)? {
+                return Ok(Some((l, r)));
+            }
+            l = r;
+        }
+        Ok(None)
+    }
+    /// Count one slow operation as many steps, when steps are limited.
+    pub(crate) fn charge(&mut self, n: u64) -> R<()> {
+        if self.max_steps != u64::MAX {
+            self.steps = self.steps.saturating_add(n);
+            if self.steps > self.max_steps {
+                return Err(spent());
+            }
+        }
+        Ok(())
+    }
+    /// How often to repeat something of this many bytes, if the result can exist at all.
+    fn times(&mut self, n: i64, each: usize, sp: Span) -> R<usize> {
+        let n = if each == 0 { 0 } else { n.max(0) };
+        match n.checked_mul(each.max(1) as i64) {
+            Some(b) if b < (isize::MAX / 2) as i64 => {
+                self.charge(b as u64 / 64)?;
+                if !crate::mem::fits(b as usize) {
+                    return self.err("MemoryError", "", sp);
+                }
+                Ok(n as usize)
+            }
+            _ => self.err("MemoryError", "", sp),
+        }
+    }
+    #[inline(always)]
+    pub(crate) fn tick(&mut self) -> R<()> {
         self.steps += 1;
-        if self.steps > self.max_steps {
-            return Err(Stop::Budget);
+        #[cfg(target_arch = "wasm32")]
+        if self.steps & 0x3ff == 0 {
+            crate::wasm::look();
+        }
+        if self.steps > self.max_steps || STOP.load(Relaxed) != 0 {
+            return Err(spent());
         }
         Ok(())
     }
 
-    fn stmt(&mut self, st: &Stmt, fr: &mut Frame) -> R<Flow> {
+    pub(crate) fn stmt(&mut self, st: &Stmt, fr: &mut Frame) -> R<Flow> {
         self.tick()?;
         match &st.k {
             SK::Expr(e) => {
                 self.eval(e, fr)?;
             }
             SK::Assign(ts, v) => {
-                let v = self.eval(v, fr)?;
-                for t in ts {
-                    self.assign(t, v.clone(), fr)?;
+                let v = self.operand(v, fr)?;
+                if let [t] = &ts[..] {
+                    self.assign(t, v, fr)?;
+                } else {
+                    for t in ts {
+                        self.assign(t, v.clone(), fr)?;
+                    }
                 }
             }
             SK::Aug(t, op, v) => self.aug(t, *op, v, fr)?,
-            SK::Ann(t, a, v) => {
+            SK::Ann(t, _, v) => {
                 if let Some(v) = v {
-                    let mut x = self.eval(v, fr)?;
-                    if let (V::Int(i), EK::Name(n, _)) = (&x, &a.k) {
-                        if &**n == "float" {
-                            x = V::Float(*i as f64);
-                        }
-                    }
+                    let x = self.eval(v, fr)?;
                     self.assign(t, x, fr)?;
                 }
             }
             SK::If(c, a, b) => {
-                let c = self.eval(c, fr)?;
-                return if self.truthy(&c, st.span)? { self.block(a, fr) } else { self.block(b, fr) };
+                return if self.test(c, fr, st.span)? { self.block(a, fr) } else { self.block(b, fr) };
             }
             SK::While(c, a, b) => {
                 loop {
-                    let v = self.eval(c, fr)?;
-                    if !self.truthy(&v, c.span)? {
+                    if !self.test(c, fr, c.span)? {
                         return self.block(b, fr);
                     }
                     self.tick()?;
@@ -304,18 +515,32 @@ impl Interp {
                     }
                 }
             }
+            SK::Return(v) => {
+                let v = match v {
+                    Some(e) => self.operand(e, fr)?,
+                    None => V::None,
+                };
+                return Ok(Flow::Return(v));
+            }
+            SK::Pass => {}
+            _ => return self.stmt_more(st, fr),
+        }
+        Ok(Flow::Next)
+    }
+    #[inline(never)]
+    fn stmt_more(&mut self, st: &Stmt, fr: &mut Frame) -> R<Flow> {
+        match &st.k {
             SK::For(t, i, a, b) => {
                 let it = self.eval(i, fr)?;
                 let mut n = 0i64;
-                let mut items: Option<std::vec::IntoIter<V>> = None;
-                let size = match &it {
-                    V::Dict(d) => d.d.borrow().len(),
-                    V::Set(d) => d.d.borrow().len(),
-                    _ => 0,
+                let lazy = match &it {
+                    V::Range(..) | V::List(_) => None,
+                    _ => Some(self.iterator(&it, i.span)?),
                 };
                 loop {
                     let x = match &it {
-                        V::Range(s, st, c) => {
+                        V::Range(r) => {
+                            let (s, st, c) = &**r;
                             if n >= *c {
                                 break;
                             }
@@ -325,24 +550,10 @@ impl Interp {
                             Some(x) => x.clone(),
                             None => break,
                         },
-                        _ => {
-                            if items.is_none() {
-                                items = Some(self.iter(&it, i.span)?.into_iter());
-                            }
-                            let now = match &it {
-                                V::Dict(d) => d.d.borrow().len(),
-                                V::Set(d) => d.d.borrow().len(),
-                                _ => 0,
-                            };
-                            if now != size {
-                                let k = if matches!(it, V::Set(_)) { "Set" } else { "dictionary" };
-                                return self.err("RuntimeError", format!("{k} changed size during iteration"), i.span);
-                            }
-                            match items.as_mut().unwrap().next() {
-                                Some(x) => x,
-                                None => break,
-                            }
-                        }
+                        _ => match self.next(lazy.as_ref().unwrap(), i.span)? {
+                            Some(x) => x,
+                            None => break,
+                        },
                     };
                     n += 1;
                     self.tick()?;
@@ -358,20 +569,24 @@ impl Interp {
             SK::Def(f, n) => {
                 if let EK::Name(_, r) = &n.k {
                     if r.get() == Res::Unresolved {
+                        self.keep_defaults(f, fr)?;
                         return Ok(Flow::Next);
                     }
                 }
-                let v = self.closure(f, fr)?;
-                let v = if f.decorators.is_empty() { v } else { V::Fn(Rc::new(FnV::Memo(v, RefCell::default()))) };
+                let mut v = self.closure(f, fr)?;
+                for d in f.decorators.iter().rev() {
+                    v = if !known_dec(d) {
+                        let g = self.eval(d, fr)?;
+                        self.call(&g, vec![v], vec![], d.span)?
+                    } else if matches!(dec_name(d), "cache" | "lru_cache") {
+                        self.memoize(v, d, fr)?
+                    } else {
+                        v
+                    };
+                }
                 self.assign(n, v, fr)?;
             }
-            SK::Return(v) => {
-                let v = match v {
-                    Some(e) => self.eval(e, fr)?,
-                    None => V::None,
-                };
-                return Ok(Flow::Return(v));
-            }
+            SK::Class(c) => self.run_class(c, fr)?,
             SK::Raise(e) => {
                 let v = match e {
                     Some(e) => self.eval(e, fr)?,
@@ -380,57 +595,58 @@ impl Interp {
                         None => return self.err("RuntimeError", "No active exception to reraise", st.span),
                     },
                 };
-                let v = match &v {
-                    V::Fn(f) if matches!(**f, FnV::Class(_)) => self.call(&v, vec![], vec![], st.span)?,
-                    _ => v,
-                };
-                return Err(self.raise(v, st.span));
+                return Err(self.throw(v, e.is_some(), st.span));
             }
             SK::Try(b, hs, e, f) => {
                 self.tries += !hs.is_empty() as usize;
                 let r = self.block(b, fr);
                 self.tries -= !hs.is_empty() as usize;
-                let r = match r {
+                let r = match self.exit_as_exc(r, hs) {
                     Ok(Flow::Next) => self.block(e, fr),
-                    Err(Stop::Exc(x)) => self.handle(x, hs, fr),
+                    Err(Stop::Exc(x)) => match self.find_handler(&x, hs, fr) {
+                        Ok(Some(h)) => {
+                            self.handling.push(x.obj.clone());
+                            let r = self.block(&h.body, fr);
+                            self.handling.pop();
+                            r
+                        }
+                        Ok(None) => Err(Stop::Exc(x)),
+                        Err(e) => Err(e),
+                    },
                     r => r,
                 };
-                if !f.is_empty() {
+                let why = halted();
+                if !f.is_empty() && !(matches!(r, Err(Stop::Halt)) && why.is_none()) {
                     match self.block(f, fr)? {
                         Flow::Next => {}
                         fl => return Ok(fl),
                     }
+                    HALT.set(why);
                 }
                 return r;
             }
             SK::With(items, b) => {
                 let mut open = vec![];
-                for (e, t) in items {
-                    let v = self.eval(e, fr)?;
-                    let x = match &v {
-                        V::Obj(o) if self.cs.method(o.class, "__enter__").is_some() => {
-                            self.method(&v, "__enter__", vec![], vec![], e.span)?
-                        }
-                        _ => v.clone(),
-                    };
-                    if let Some(t) = t {
-                        self.assign(t, x, fr)?;
-                    }
-                    open.push(v);
-                }
-                let r = self.block(b, fr);
-                for v in open.into_iter().rev() {
-                    if let V::Obj(o) = &v {
-                        if self.cs.method(o.class, "__exit__").is_some() {
-                            self.method(&v, "__exit__", vec![V::None, V::None, V::None], vec![], st.span)?;
-                        }
-                    }
-                }
-                return r;
+                let r = match self.enter_with(items, &mut open, fr) {
+                    Ok(()) => self.block(b, fr),
+                    Err(e) => Err(e),
+                };
+                return self.leave(open, r, st.span);
             }
             SK::Assert(c, m) => {
-                let v = self.eval(c, fr)?;
-                if !self.truthy(&v, c.span)? {
+                let (bad, sides) = match &c.k {
+                    EK::Cmp(a, v) => {
+                        let s = self.compared(a, v, fr, c.span)?;
+                        let plain = |e: &Expr| matches!(e.k, EK::Name(..) | EK::Int(_) | EK::Float(_) | EK::Str(_) | EK::Bool(_) | EK::None);
+                        let clear = plain(a) && v.iter().all(|x| plain(&x.1));
+                        (s.is_some(), s.filter(|_| !clear))
+                    }
+                    _ => {
+                        let v = self.eval(c, fr)?;
+                        (!self.truthy(&v, c.span)?, None)
+                    }
+                };
+                if bad {
                     let msg = match m {
                         Some(m) => {
                             let v = self.eval(m, fr)?;
@@ -438,21 +654,17 @@ impl Interp {
                         }
                         None => String::new(),
                     };
-                    return self.err("AssertionError", msg, c.span);
+                    let mut e = self.err::<()>("AssertionError", msg, c.span).unwrap_err();
+                    if let (Stop::Exc(x), Some((a, b)), 0) = (&mut e, sides, self.tries) {
+                        x.sides = Some((self.short(&a), self.short(&b)));
+                    }
+                    return Err(e);
                 }
             }
             SK::Match(e, cs) => {
                 let v = self.eval(e, fr)?;
-                for c in cs {
-                    if self.pat(&c.pat, &v, fr, c.span)? {
-                        if let Some(g) = &c.guard {
-                            let g = self.eval(g, fr)?;
-                            if !self.truthy(&g, c.span)? {
-                                continue;
-                            }
-                        }
-                        return self.block(&c.body, fr);
-                    }
+                if let Some(c) = self.select(&v, cs, fr)? {
+                    return self.block(&c.body, fr);
                 }
             }
             SK::Break => return Ok(Flow::Break),
@@ -462,7 +674,10 @@ impl Interp {
                     match &e.k {
                         EK::Index(a, i) => {
                             let (a, i) = (self.eval(a, fr)?, self.eval(i, fr)?);
-                            match &a {
+                            match &self.inner(&a).filter(|_| !matches!(&a, V::Obj(o) if self.cs.has(o.class, "__delitem__"))).unwrap_or(a) {
+                                a @ V::Obj(_) => {
+                                    self.method(a, "__delitem__", vec![i], vec![], e.span)?;
+                                }
                                 V::Dict(d) => {
                                     let r = d.d.borrow_mut().remove(&i);
                                     if r.is_none() {
@@ -471,7 +686,7 @@ impl Interp {
                                 }
                                 V::List(l) => {
                                     let n = l.v.borrow().len();
-                                    let k = self.index(&i, n, "list", e.span)?;
+                                    let k = self.index(&i, n, "list assignment", e.span)?;
                                     l.v.borrow_mut().remove(k);
                                 }
                                 _ => return self.err("TypeError", "object doesn't support item deletion", e.span),
@@ -490,6 +705,14 @@ impl Interp {
                                 });
                             }
                         }
+                        EK::Attr(o, n) if self.m.res(e).is_none() => {
+                            let v = self.eval(o, fr)?;
+                            self.drop_attr(&v, n, false, e.span)?;
+                        }
+                        EK::Name(n, r) => {
+                            self.load(r.get(), n, fr, e.span)?;
+                            self.assign(e, V::Undef, fr)?
+                        }
                         _ => self.assign(e, V::Undef, fr)?,
                     }
                 }
@@ -499,31 +722,117 @@ impl Interp {
         Ok(Flow::Next)
     }
 
-    fn handle(&mut self, x: Box<ExcI>, hs: &[Handler], fr: &mut Frame) -> R<Flow> {
-        let V::Obj(o) = &x.obj else { return Err(Stop::Exc(x)) };
+
+    /// An exception for `raise v`.
+    pub fn throw(&mut self, v: V, fresh: bool, sp: Span) -> Stop {
+        let v = match &v {
+            V::Fn(f) if matches!(**f, FnV::Class(_)) => match self.call(&v, vec![], vec![], sp) {
+                Ok(v) => v,
+                Err(e) => return e,
+            },
+            _ => v,
+        };
+        let V::Obj(o) = &v else {
+            return self.err::<()>("TypeError", "exceptions must derive from BaseException", sp).unwrap_err();
+        };
+        if !self.cs.v[o.class as usize].is_exc {
+            return self.err::<()>("TypeError", "exceptions must derive from BaseException", sp).unwrap_err();
+        }
+        if fresh {
+            if let Some(h) = self.handling.last().filter(|h| !same(h, &v)) {
+                let mut x = o.x.borrow_mut();
+                if !x.iter().any(|k| &*k.0 == "__context__") {
+                    x.push(("__context__".into(), h.clone()));
+                }
+            }
+        }
+        if self.is_exc(&v, "SystemExit") && self.tries == 0 {
+            return self.exit_code(&v);
+        }
+        self.raise(v, sp, true)
+    }
+    /// `raise SystemExit(x)` and `sys.exit(x)` are the same thing.
+    fn exit_code(&mut self, v: &V) -> Stop {
+        let code = self.attr(v, "code", NOSPAN).unwrap_or(V::None);
+        match code {
+            V::None => exit(0),
+            V::Int(i) => exit(i as i32),
+            V::Bool(b) => exit(b as i32),
+            v => {
+                let m = self.str(&v, NOSPAN).unwrap_or_default();
+                self.complain(&format!("{m}\n"));
+                exit(1)
+            }
+        }
+    }
+    pub fn exit_as_exc(&mut self, r: R<Flow>, hs: &[Handler]) -> R<Flow> {
+        match r {
+            Err(Stop::Halt) if halted().is_some() && hs.iter().any(|h| h.types.is_empty() || h.types.iter().any(|t| matches!(dec_name(t), "SystemExit" | "BaseException"))) => {
+                let class = self.cs.exc("SystemExit");
+                let o = obj(class, vec![tuple(vec![V::Int(halted().unwrap_or(0) as i64)])]);
+                Err(self.raise(o, NOSPAN, true))
+            }
+            r => r,
+        }
+    }
+    /// The first `case` that fits.
+    pub fn select<'a>(&mut self, v: &V, cs: &'a [Case], fr: &mut Frame) -> R<Option<&'a Case>> {
+        for c in cs {
+            if self.pat(&c.pat, v, fr, c.span)? {
+                if let Some(g) = &c.guard {
+                    let g = self.eval(g, fr)?;
+                    if !self.truthy(&g, c.span)? {
+                        continue;
+                    }
+                }
+                return Ok(Some(c));
+            }
+        }
+        Ok(None)
+    }
+    /// The `except` block for this error, with its name bound.
+    pub fn find_handler<'a>(&mut self, x: &ExcI, hs: &'a [Handler], fr: &mut Frame) -> R<Option<&'a Handler>> {
         for h in hs {
             let mut hit = h.types.is_empty();
             for t in &h.types {
-                if let V::Fn(f) = self.eval(t, fr)? {
-                    if let FnV::Class(c) = *f {
-                        hit |= self.cs.is_sub(o.class, c);
-                    }
-                }
+                let t = self.eval(t, fr)?;
+                hit |= self.is_instance(&x.obj, &t, h.span)?;
             }
             if hit {
                 if let Some(n) = &h.name {
                     self.assign(n, x.obj.clone(), fr)?;
                 }
-                self.handling.push(x.obj.clone());
-                let r = self.block(&h.body, fr);
-                self.handling.pop();
-                return r;
+                return Ok(Some(h));
             }
         }
-        Err(Stop::Exc(x))
+        Ok(None)
+    }
+    pub fn memo_clear(&mut self, id: u32) {
+        self.memo.remove(&id);
+    }
+    pub fn memo_stats(&self, id: u32) -> (i64, i64, usize) {
+        self.memo.get(&id).map_or((0, 0, 0), |m| (m.hits, m.misses, m.d.len()))
+    }
+    pub fn memoize(&mut self, f: V, d: &Expr, fr: &mut Frame) -> R<V> {
+        let max = self.memo_size(d, fr)?;
+        Ok(V::Fn(Rc::new(FnV::Memo(f, RefCell::default(), Cell::new([0; 2]), max))))
+    }
+    /// `maxsize` of `@lru_cache`; `None` is no limit.
+    pub fn memo_size(&mut self, d: &Expr, fr: &mut Frame) -> R<Option<usize>> {
+        if dec_name(d) == "cache" {
+            return Ok(None);
+        }
+        let EK::Call(_, a, kw) = &d.k else { return Ok(Some(128)) };
+        match a.first().or(kw.iter().find(|k| &*k.0 == "maxsize").map(|k| &k.1)) {
+            None => Ok(Some(128)),
+            Some(e) => Ok(match self.eval(e, fr)? {
+                V::Int(i) => Some(i.max(0) as usize),
+                _ => None,
+            }),
+        }
     }
 
-    fn closure(&mut self, f: &Rc<Func>, fr: &mut Frame) -> R<V> {
+    pub(crate) fn closure(&mut self, f: &Rc<Func>, fr: &mut Frame) -> R<V> {
         let mut defs = vec![];
         if f.params.iter().any(|p| p.default.is_some()) {
             for p in &f.params {
@@ -553,11 +862,12 @@ impl Interp {
         Ok(V::Fn(Rc::new(FnV::User { f: f.clone(), free: Rc::new(free), bound: None, defs: Rc::new(defs) })))
     }
 
-    fn assign(&mut self, t: &Expr, v: V, fr: &mut Frame) -> R<()> {
+    pub(crate) fn assign(&mut self, t: &Expr, v: V, fr: &mut Frame) -> R<()> {
         match &t.k {
             EK::Name(_, r) => match r.get() {
                 Res::Local(i) => match &mut fr.l[i as usize] {
                     V::Cell(c) => *c.borrow_mut() = v,
+                    s @ (V::Int(_) | V::Float(_) | V::Undef | V::None | V::Bool(_)) => done(std::mem::replace(s, v)),
                     s => *s = v,
                 },
                 Res::Free(i) => {
@@ -590,7 +900,11 @@ impl Interp {
                 }
                 if xs.len() != ts.len() {
                     let m = if xs.len() > ts.len() {
-                        format!("too many values to unpack (expected {})", ts.len())
+                        if matches!(v, V::List(_) | V::Tuple(_) | V::Dict(_)) {
+                            format!("too many values to unpack (expected {}, got {})", ts.len(), xs.len())
+                        } else {
+                            format!("too many values to unpack (expected {})", ts.len())
+                        }
                     } else {
                         format!("not enough values to unpack (expected {}, got {})", ts.len(), xs.len())
                     };
@@ -601,12 +915,40 @@ impl Interp {
                 }
             }
             EK::Index(a, i) => {
-                let a = self.eval(a, fr)?;
-                let i = self.eval(i, fr)?;
+                if let EK::Attr(o, n) = &a.k {
+                    if &**n == "__dict__" {
+                        let (o, i) = (self.eval(o, fr)?, self.eval(i, fr)?);
+                        let n = self.str(&i, t.span)?;
+                        self.native_call(u32::MAX, &o, "__setattr__", vec![s(n), v], vec![], t.span)?;
+                        return Ok(());
+                    }
+                }
+                let a = self.operand(a, fr)?;
+                let i = self.operand(i, fr)?;
+                if let (V::List(l), V::Int(k)) = (&a, &i) {
+                    let mut l = l.v.borrow_mut();
+                    let k = if *k < 0 { k + l.len() as i64 } else { *k };
+                    if let Some(p) = l.get_mut(k as usize) {
+                        let old = std::mem::replace(p, v);
+                        drop(l);
+                        done(old);
+                        return Ok(());
+                    }
+                    drop(l);
+                    return self.set_item(&a, i, v, t.span);
+                }
                 self.set_item(&a, i, v, t.span)?;
             }
             EK::Slice(a, x, y, z) => {
                 let a = self.eval(a, fr)?;
+                let a = self.inner(&a).unwrap_or(a);
+                if let V::Bytes(b) = &a {
+                    let n = b.b.borrow().len();
+                    let (s, _, c) = self.slice(x, y, z, n, fr)?;
+                    let new = self.to_bytes(&v, t.span)?;
+                    b.b.borrow_mut().splice(s as usize..(s + c) as usize, new);
+                    return Ok(());
+                }
                 let V::List(l) = &a else { return self.err("TypeError", "object does not support slice assignment", t.span) };
                 let xs = self.iter(&v, t.span)?;
                 let n = l.v.borrow().len();
@@ -627,39 +969,19 @@ impl Interp {
                     }
                 }
             }
+            EK::Attr(_, n) if matches!(self.m.builtin(t), Some("sys.stdout" | "sys.stderr")) => {
+                let own = matches!(&v, V::File(f) if *f.path == format!("<{n}>"));
+                self.redirect[(&**n == "stderr") as usize] = if own { None } else { Some(v) };
+            }
             EK::Attr(o, n) => {
-                let ov = self.eval(o, fr)?;
+                let ov = self.operand(o, fr)?;
                 self.set_attr(&ov, n, v, t.span)?;
             }
             _ => {}
         }
         Ok(())
     }
-    fn set_attr(&mut self, ov: &V, n: &str, v: V, span: Span) -> R<()> {
-        match ov {
-            V::Obj(o) => {
-                if self.cs.v[o.class as usize].frozen {
-                    return self.err("AttributeError", format!("cannot assign to field '{n}'"), span);
-                }
-                if let Some(i) = self.cs.field(o.class, n) {
-                    o.f.borrow_mut()[i] = v;
-                    return Ok(());
-                }
-            }
-            V::Fn(f) => {
-                if let FnV::Class(c) = **f {
-                    if let Some((c, i)) = self.cs.static_var(c, n) {
-                        self.statics[c as usize][i] = v;
-                        return Ok(());
-                    }
-                }
-            }
-            _ => {}
-        }
-        let ty = self.type_name(ov);
-        self.err("AttributeError", format!("'{ty}' object has no attribute '{n}'"), span)
-    }
-    fn set_item(&mut self, a: &V, i: V, v: V, span: Span) -> R<()> {
+    pub fn set_item(&mut self, a: &V, i: V, v: V, span: Span) -> R<()> {
         match a {
             V::List(l) => {
                 let n = l.v.borrow().len();
@@ -672,7 +994,23 @@ impl Interp {
                 d.d.borrow_mut().insert(i, v);
                 Ok(())
             }
-            V::Obj(_) => self.method(a, "__setitem__", vec![i, v], vec![], span).map(|_| ()),
+            V::Obj(o) => {
+                if !self.cs.has(o.class, "__setitem__") {
+                    if let Some(x) = self.inner(a) {
+                        return self.set_item(&x, i, v, span);
+                    }
+                    let t = self.type_name(a);
+                    return self.err("TypeError", format!("'{t}' object does not support item assignment"), span);
+                }
+                self.method(a, "__setitem__", vec![i, v], vec![], span).map(|_| ())
+            }
+            V::Bytes(b) if b.array => {
+                let n = b.b.borrow().len();
+                let k = self.index(&i, n, "bytearray", span)?;
+                let x = self.byte(&v, span)?;
+                b.b.borrow_mut()[k] = x;
+                Ok(())
+            }
             _ => {
                 let t = self.type_name(a);
                 self.err("TypeError", format!("'{t}' object does not support item assignment"), span)
@@ -682,10 +1020,28 @@ impl Interp {
 
     fn aug(&mut self, t: &Expr, op: Op, v: &Expr, fr: &mut Frame) -> R<()> {
         let sp = t.span.to(v.span);
+        // `n += 1` for a plain local number
+        if let EK::Name(_, r) = &t.k {
+            if let Res::Local(i) = r.get() {
+                let old = match &fr.l[i as usize] {
+                    V::Int(x) => Some(V::Int(*x)),
+                    V::Float(x) => Some(V::Float(*x)),
+                    _ => None,
+                };
+                if let Some(old) = old {
+                    let r = self.operand(v, fr)?;
+                    let new = match quick(op, &old, &r) {
+                        Some(v) => v,
+                        None => self.bin(op, &old, &r, sp)?,
+                    };
+                    return self.assign(t, new, fr);
+                }
+            }
+        }
         // Evaluate the target's pieces once.
         let (base, key) = match &t.k {
-            EK::Index(a, i) => (Some(self.eval(a, fr)?), Some(self.eval(i, fr)?)),
-            EK::Attr(a, _) if self.m.res(t).is_none() => (Some(self.eval(a, fr)?), None),
+            EK::Index(a, i) => (Some(self.operand(a, fr)?), Some(self.operand(i, fr)?)),
+            EK::Attr(a, _) if self.m.res(t).is_none() => (Some(self.operand(a, fr)?), None),
             _ => (None, None),
         };
         let old = match (&t.k, &base, &key) {
@@ -693,8 +1049,12 @@ impl Interp {
             (EK::Attr(_, n), Some(a), _) => self.attr(a, n, t.span)?,
             _ => self.eval(t, fr)?,
         };
-        let r = self.eval(v, fr)?;
+        let r = self.operand(v, fr)?;
         let new = match (&old, op) {
+            _ if matches!(old, V::Int(_) | V::Float(_)) => match quick(op, &old, &r) {
+                Some(v) => v,
+                None => self.bin(op, &old, &r, sp)?,
+            },
             (V::List(l), Op::Add) => {
                 let xs = self.iter(&r, v.span)?;
                 l.v.borrow_mut().extend(xs);
@@ -708,17 +1068,32 @@ impl Interp {
                 }
                 old.clone()
             }
-            (V::Dict(a), Op::BitOr) => {
+            (V::Dict(a), Op::BitOr) if a.kind != DK::Counter => {
                 self.dict_update(a, &r, sp)?;
+                old.clone()
+            }
+            (V::Bytes(b), Op::Add) if b.array => {
+                let x = self.to_bytes(&r, sp)?;
+                b.b.borrow_mut().extend(x);
                 old.clone()
             }
             (V::Obj(o), _) => {
                 let nm = format!("__i{}", &dunder(op)[2..]);
-                if self.cs.method(o.class, &nm).is_some() {
-                    self.method(&old, &nm, vec![r], vec![], sp)?
+                if self.cs.has(o.class, &nm) {
+                    let x = self.method(&old, &nm, vec![r.clone()], vec![], sp)?;
+                    if not_impl(&x) {
+                        self.bin(op, &old, &r, sp)?
+                    } else {
+                        x
+                    }
                 } else {
                     self.bin(op, &old, &r, sp)?
                 }
+            }
+            (V::Bytes(b), Op::Add) if b.array => {
+                let x = self.to_bytes(&r, sp)?;
+                b.b.borrow_mut().extend(x);
+                old.clone()
             }
             _ => self.bin(op, &old, &r, sp)?,
         };
@@ -763,6 +1138,12 @@ impl Interp {
                 let xs: Vec<V> = match v {
                     V::List(l) => l.v.borrow().iter().cloned().collect(),
                     V::Tuple(t) => t.to_vec(),
+                    V::Range(..) => self.iter(v, sp)?,
+                    V::Obj(_) => match self.inner(v) {
+                        Some(V::List(l)) => l.v.borrow().iter().cloned().collect(),
+                        Some(V::Tuple(t)) => t.to_vec(),
+                        _ => return Ok(false),
+                    },
                     _ => return Ok(false),
                 };
                 match star {
@@ -804,7 +1185,11 @@ impl Interp {
                     return Ok(false);
                 }
                 if let V::Obj(o) = v {
-                    let names: Vec<Rc<str>> = self.cs.v[o.class as usize].init_fields.iter().map(|f| f.name.clone()).collect();
+                    let names = self.cs.match_args(o.class);
+                    if pos.len() > names.len() {
+                        let m = format!("{}() accepts {} positional sub-patterns ({} given)", self.cs.v[o.class as usize].name, names.len(), pos.len());
+                        return self.err("TypeError", m, sp);
+                    }
                     for (p, n) in pos.iter().zip(&names) {
                         let x = self.attr(v, n, sp)?;
                         if !self.pat(p, &x, fr, sp)? {
@@ -851,6 +1236,18 @@ impl Interp {
             Res::Func(i) => &self.funcs[i as usize],
             Res::Class(i) => &self.classes[i as usize],
             Res::Builtin(i) => &self.builtins[i as usize],
+            Res::Member(_) => {
+                let c = self.body_of.last().copied().unwrap_or(0);
+                let names = self.cs.v[c as usize].statics.iter().zip(&self.statics[c as usize]);
+                if let Some((_, v)) = names.rev().find(|(s, v)| &*s.0 == n && !matches!(v, V::Undef)) {
+                    return Ok(v.clone());
+                }
+                if let Some(d) = self.finfo.get(&(c, n.into())).and_then(|f| f.default.clone()) {
+                    return Ok(d);
+                }
+                let v = self.class_v(c);
+                return self.attr(&v, n, sp);
+            }
             _ => &V::Undef,
         };
         let v = match v {
@@ -858,7 +1255,11 @@ impl Interp {
             v => v.clone(),
         };
         if let V::Undef = v {
-            return self.err("NameError", format!("`{n}` is used before it is given a value"), sp);
+            return match r {
+                Res::Local(_) => self.err("UnboundLocalError", format!("cannot access local variable '{n}' where it is not associated with a value"), sp),
+                Res::Free(_) => self.err("NameError", format!("cannot access free variable '{n}' where it is not associated with a value in enclosing scope"), sp),
+                _ => self.err("NameError", format!("name '{n}' is not defined"), sp),
+            };
         }
         if let (Res::Builtin(_), V::Fn(f)) = (r, &v) {
             if let FnV::Builtin(b) = &**f {
@@ -871,6 +1272,17 @@ impl Interp {
     }
     fn constant(&mut self, b: &str) -> Option<V> {
         Some(match b {
+            _ if !b.contains('.') && b != "__name__" => return None,
+            _ if b.starts_with("re.") => V::Int(match &b[3..] {
+                "I" | "IGNORECASE" => crate::re::I,
+                "M" | "MULTILINE" => crate::re::M,
+                "S" | "DOTALL" => crate::re::S,
+                "X" | "VERBOSE" => crate::re::X,
+                "A" | "ASCII" => crate::re::A,
+                "U" | "UNICODE" => crate::re::U,
+                "NOFLAG" => 0,
+                _ => return None,
+            } as i64),
             "math.pi" => V::Float(std::f64::consts::PI),
             "math.e" => V::Float(std::f64::consts::E),
             "math.tau" => V::Float(std::f64::consts::TAU),
@@ -882,12 +1294,69 @@ impl Interp {
                 let t = host::with(|h| h.read_all());
                 V::File(Rc::new(FileO { path: "<stdin>".into(), mode: b'r', text: RefCell::new(t), pos: Cell::new(0) }))
             }
-            "__name__" => s("__main__"),
+            "__name__" => s(self.name),
+            "sys.stdout" => self.redirect[0].clone().unwrap_or_else(|| std_file("<stdout>")),
+            "sys.stderr" => self.redirect[1].clone().unwrap_or_else(|| std_file("<stderr>")),
+            "sys.version" => s(concat!("3.13.0 (Tengwar ", env!("CARGO_PKG_VERSION"), ")")),
+            "sys.platform" => s(if cfg!(target_os = "macos") { "darwin" } else if cfg!(windows) { "win32" } else { "linux" }),
+            "sys.byteorder" => s("little"),
+            "sys.executable" => s("tengwar"),
+            "sys.maxunicode" => V::Int(0x10ffff),
+            "os.sep" => s("/"),
+            "os.linesep" => s("\n"),
+            "os.name" => s("posix"),
+            "os.environ" => {
+                let mut d = Dict::default();
+                if host::with(|h| h.allow_env) {
+                    std::env::vars().for_each(|(k, v)| d.insert(s(k), s(v)));
+                }
+                dict(d)
+            }
+            _ if b.starts_with("decimal.ROUND_") => s(&b[8..]),
             _ if b.starts_with("string.") => s(string_const(b)?),
-            _ => return None,
+            _ => {
+                let (f, v) = self.consts.get(b)?.clone();
+                match v {
+                    Some(v) => v,
+                    None => {
+                        let v = self.call(&self.funcs[f as usize].clone(), vec![], vec![], NOSPAN).ok()?;
+                        self.consts.insert(b.into(), (f, Some(v.clone())));
+                        v
+                    }
+                }
+            }
         })
     }
 
+    /// A plain variable or number, if that is what this is; `Err` for anything else.
+    #[inline(always)]
+    fn small(&self, e: &Expr, fr: &Frame) -> Result<V, ()> {
+        match &e.k {
+            EK::Name(_, r) => match r.get() {
+                Res::Local(i) => match &fr.l[i as usize] {
+                    V::Int(x) => Ok(V::Int(*x)),
+                    V::Float(x) => Ok(V::Float(*x)),
+                    V::Undef | V::Cell(_) => Err(()),
+                    v => Ok(v.clone()),
+                },
+                Res::Global(i) => match &self.g[i as usize] {
+                    V::Undef | V::Cell(_) => Err(()),
+                    v => Ok(v.clone()),
+                },
+                _ => Err(()),
+            },
+            EK::Int(i) => Ok(V::Int(*i)),
+            _ => Err(()),
+        }
+    }
+    /// `eval`, with the simplest cases done on the spot.
+    #[inline(always)]
+    fn operand(&mut self, e: &Expr, fr: &mut Frame) -> R<V> {
+        match self.small(e, fr) {
+            Ok(v) => Ok(v),
+            Err(()) => self.eval(e, fr),
+        }
+    }
     pub fn eval(&mut self, e: &Expr, fr: &mut Frame) -> R<V> {
         Ok(match &e.k {
             EK::Name(n, r) => return self.load(r.get(), n, fr, e.span),
@@ -895,11 +1364,17 @@ impl Interp {
             EK::Float(f) => V::Float(*f),
             EK::Str(x) => s(&**x),
             EK::Bool(b) => V::Bool(*b),
-            EK::None | EK::Ellipsis => V::None,
+            EK::None => V::None,
+            EK::Ellipsis => crate::objects::type_v("Ellipsis"),
             EK::BigInt(b) => big(b.parse().unwrap()),
             EK::Bin(op, a, b) => {
-                let a = self.eval(a, fr)?;
-                let b = self.eval(b, fr)?;
+                let a = self.operand(a, fr)?;
+                let b = self.operand(b, fr)?;
+                if let Some(v) = quick(*op, &a, &b) {
+                    done(a);
+                    done(b);
+                    return Ok(v);
+                }
                 return self.bin(*op, &a, &b, e.span);
             }
             EK::Un(op, a) => {
@@ -916,60 +1391,93 @@ impl Interp {
                 }
                 V::None
             }
-            EK::Cmp(a, v) => {
-                let mut l = self.eval(a, fr)?;
-                for (op, b) in v {
-                    let r = self.eval(b, fr)?;
-                    if !self.cmp(*op, &l, &r, e.span)? {
-                        return Ok(V::Bool(false));
-                    }
-                    l = r;
-                }
-                V::Bool(true)
-            }
+            EK::Cmp(..) => V::Bool(self.test(e, fr, e.span)?),
             EK::IfExp(c, a, b) => {
-                let c = self.eval(c, fr)?;
-                return if self.truthy(&c, e.span)? { self.eval(a, fr) } else { self.eval(b, fr) };
+                return if self.test(c, fr, e.span)? { self.eval(a, fr) } else { self.eval(b, fr) };
             }
             EK::Index(a, i) => {
-                let av = self.eval(a, fr)?;
-                let i = self.eval(i, fr)?;
+                if let (EK::Name(_, r), EK::Name(..) | EK::Int(_)) = (&a.k, &i.k) {
+                    // `xs[i]` of two plain variables
+                    if let Res::Local(r) = r.get() {
+                        if let (V::List(l), Ok(V::Int(k))) = (&fr.l[r as usize], &self.small(i, fr)) {
+                            let l = l.v.borrow();
+                            let k = if *k < 0 { k + l.len() as i64 } else { *k };
+                            if let Some(v) = l.get(k as usize) {
+                                return Ok(v.clone());
+                            }
+                        }
+                    }
+                }
+                let av = self.operand(a, fr)?;
+                let i = self.operand(i, fr)?;
+                if let (V::List(l), V::Int(k)) = (&av, &i) {
+                    let l = l.v.borrow();
+                    let k = if *k < 0 { k + l.len() as i64 } else { *k };
+                    if let Some(v) = l.get(k as usize) {
+                        return Ok(v.clone());
+                    }
+                }
                 return self.get_item(&av, &i, e.span);
             }
+            EK::Attr(a, n) => {
+                if let Some(r) = self.m.res(e) {
+                    return self.load(r, n, fr, e.span);
+                }
+                let v = self.operand(a, fr)?;
+                if let V::Obj(o) = &v {
+                    if let Some(i) = self.cs.field(o.class, n) {
+                        let x = &o.f.borrow()[i];
+                        if !matches!(x, V::Undef) {
+                            return Ok(x.clone());
+                        }
+                    }
+                }
+                return self.attr(&v, n, e.span);
+            }
+            EK::Call(f, args, kw) => return self.call_expr(e, f, args, kw, fr),
+            EK::Bytes(b) => bytes(b.to_vec()),
+            _ => return self.eval_more(e, fr),
+        })
+    }
+    /// The rest of `eval`, kept apart so that deep recursion needs less stack.
+    #[inline(never)]
+    fn eval_more(&mut self, e: &Expr, fr: &mut Frame) -> R<V> {
+        Ok(match &e.k {
             EK::Slice(a, x, y, z) => {
                 let a = self.eval(a, fr)?;
+                let a = match &a {
+                    V::Obj(o) if self.cs.has(o.class, "__getitem__") => {
+                        let mut p = vec![];
+                        for e in [x, y, z] {
+                            p.push(match e {
+                                Some(e) => self.eval(e, fr)?,
+                                None => V::None,
+                            });
+                        }
+                        return self.method(&a, "__getitem__", vec![V::Slice(Rc::new([p[0].clone(), p[1].clone(), p[2].clone()]))], vec![], e.span);
+                    }
+                    V::Obj(_) => self.inner(&a).unwrap_or(a),
+                    _ => a,
+                };
                 let n = match &a {
+                    V::Bytes(b) => b.b.borrow().len(),
                     V::Str(s) => s.len(),
                     V::List(l) => l.v.borrow().len(),
                     V::Tuple(t) => t.len(),
-                    V::Range(_, _, n) => *n as usize,
+                    V::Range(r) => r.2 as usize,
                     _ => {
                         let t = self.type_name(&a);
-                        return self.err("TypeError", format!("'{t}' object is not sliceable"), e.span);
+                        return self.err("TypeError", format!("'{t}' object is not subscriptable"), e.span);
                     }
                 };
                 let (st, step, c) = self.slice(x, y, z, n, fr)?;
-                let ix = (0..c).map(|k| (st + k * step) as usize);
-                match &a {
-                    V::Str(t) if t.ascii && step == 1 => s(&t.s[st as usize..(st + c) as usize]),
-                    V::Str(t) => {
-                        let ch: Vec<char> = t.s.chars().collect();
-                        s(ix.map(|i| ch[i]).collect::<String>())
-                    }
-                    V::List(l) => {
-                        let l = l.v.borrow();
-                        list(ix.map(|i| l[i].clone()).collect::<Vec<_>>())
-                    }
-                    V::Tuple(t) => tuple(ix.map(|i| t[i].clone()).collect()),
-                    V::Range(a, s, _) => V::Range(a + st * s, s * step, c),
-                    _ => V::None,
-                }
+                return Ok(self.cut(&a, st, step, c));
             }
-            EK::List(v) => list(self.items(v, fr)?),
-            EK::Tuple(v) => tuple(self.items(v, fr)?),
+            EK::List(v) => list(self.items(v, 0, fr)?),
+            EK::Tuple(v) => tuple(self.items(v, 0, fr)?),
             EK::Set(v) => {
                 let mut d = Dict::default();
-                for x in self.items(v, fr)? {
+                for x in self.items(v, 0, fr)? {
                     self.hashable(&x, e.span)?;
                     d.insert(x, V::None);
                 }
@@ -986,8 +1494,9 @@ impl Interp {
                             d.insert(k, x);
                         }
                         None => {
-                            if let V::Dict(o) = self.eval(x, fr)? {
-                                o.d.borrow().iter().for_each(|(k, v)| d.insert(k.clone(), v.clone()))
+                            let v = self.eval(x, fr)?;
+                            for (k, v) in self.pairs(&v, x.span)? {
+                                d.insert(k, v)
                             }
                         }
                     }
@@ -995,6 +1504,7 @@ impl Interp {
                 dict(d)
             }
             EK::FStr(ps) => s(self.fstr(ps, fr)?),
+            EK::Comp(CompKind::Gen, ..) => return self.lazy(e, fr),
             EK::Comp(kind, a, b, fs) => {
                 let mut out = vec![];
                 let mut d = Dict::default();
@@ -1015,7 +1525,7 @@ impl Interp {
                 })?;
                 match kind {
                     CompKind::List => list(out),
-                    CompKind::Gen => V::Iter(Rc::new(RefCell::new(out.into_iter()))),
+                    CompKind::Gen => iter_vec(out),
                     CompKind::Set => set(d),
                     CompKind::Dict => dict(d),
                 }
@@ -1026,29 +1536,26 @@ impl Interp {
                 self.assign(t, v.clone(), fr)?;
                 v
             }
-            EK::Attr(a, n) => {
-                if let Some(r) = self.m.res(e) {
-                    return self.load(r, n, fr, e.span);
-                }
-                let v = self.eval(a, fr)?;
-                return self.attr(&v, n, e.span);
-            }
-            EK::Call(f, args, kw) => return self.call_expr(e, f, args, kw, fr),
             EK::Star(_) => return self.err("TypeError", "can't use starred expression here", e.span),
+            _ => return self.err("SyntaxError", "'yield' outside function", e.span),
         })
     }
 
-    fn items(&mut self, v: &[Expr], fr: &mut Frame) -> R<Vec<V>> {
-        let mut o = Vec::with_capacity(v.len());
+    fn items(&mut self, v: &[Expr], room: usize, fr: &mut Frame) -> R<Vec<V>> {
+        let mut o = Vec::with_capacity(v.len().max(room));
+        self.items_to(v, &mut o, fr)?;
+        Ok(o)
+    }
+    fn items_to(&mut self, v: &[Expr], o: &mut Vec<V>, fr: &mut Frame) -> R<()> {
         for x in v {
             if let EK::Star(i) = &x.k {
                 let i = self.eval(i, fr)?;
                 o.extend(self.iter(&i, x.span)?);
             } else {
-                o.push(self.eval(x, fr)?);
+                o.push(self.operand(x, fr)?);
             }
         }
-        Ok(o)
+        Ok(())
     }
 
     /// Run a comprehension, calling `f` for each element until it returns false.
@@ -1058,31 +1565,14 @@ impl Interp {
         }
         let c = &fs[k];
         let it = self.eval(&c.iter, fr)?;
-        let mut n = 0;
-        let mut items = None;
-        loop {
-            let x = if let V::Range(s, st, cnt) = it {
-                if n >= cnt {
-                    break;
-                }
-                n += 1;
-                V::Int(s + (n - 1) * st)
-            } else {
-                if items.is_none() {
-                    items = Some(self.iter(&it, c.iter.span)?.into_iter());
-                }
-                match items.as_mut().unwrap().next() {
-                    Some(x) => x,
-                    None => break,
-                }
-            };
+        let it = self.iterator(&it, c.iter.span)?;
+        while let Some(x) = self.next(&it, c.iter.span)? {
             self.tick()?;
             // A fresh cell per iteration is not Python: closures share the variable.
             self.assign(&c.target, x, fr)?;
             let mut ok = true;
             for i in &c.ifs {
-                let v = self.eval(i, fr)?;
-                if !self.truthy(&v, i.span)? {
+                if !self.test(i, fr, i.span)? {
                     ok = false;
                     break;
                 }
@@ -1107,6 +1597,7 @@ impl Interp {
                     let v = match conv {
                         'r' => s(self.repr(&v, e.span)?),
                         's' => s(self.str(&v, e.span)?),
+                        'a' => s(ascii(&self.repr(&v, e.span)?)),
                         _ if dbg.is_some() && spec.is_none() => s(self.repr(&v, e.span)?),
                         _ => v,
                     };
@@ -1120,7 +1611,26 @@ impl Interp {
         }
         Ok(o)
     }
-    fn format(&mut self, v: &V, spec: &str, sp: Span) -> R<String> {
+    pub(crate) fn format(&mut self, v: &V, spec: &str, sp: Span) -> R<String> {
+        if let V::Obj(o) = v {
+            if self.cs.has(o.class, "__format__") {
+                let r = self.method(v, "__format__", vec![s(spec)], vec![], sp)?;
+                return self.str(&r, sp);
+            }
+            if spec.is_empty() {
+                return self.str(v, sp);
+            }
+            let c = &self.cs.v[o.class as usize];
+            if let (Some(x), false) = (self.inner(v), c.named_tuple) {
+                if !c.is_enum || !self.cs.has(o.class, "__str__") {
+                    return self.format(&x, spec, sp);
+                }
+            }
+            if self.cs.has(o.class, "__str__") && self.cs.v[o.class as usize].is_enum {
+                let t = self.str(v, sp)?;
+                return self.format(&s(t), spec, sp);
+            }
+        }
         if spec.is_empty() {
             return self.str(v, sp);
         }
@@ -1131,11 +1641,15 @@ impl Interp {
             V::Float(x) => fmt_float(&f, *x),
             V::Str(s) => fmt_str(&f, &s.s),
             V::Bool(b) => fmt_int(&f, &BigInt::from(*b as i64)),
-            _ => Err("unsupported format string passed to __format__".into()),
+            _ => Err("unsupported".into()),
         });
         match r {
             Ok(s) => Ok(s),
-            Err(m) => self.err(if m.starts_with("unsup") { "TypeError" } else { "ValueError" }, m, sp),
+            Err(m) if m == "unsupported" => {
+                let t = self.type_name(v);
+                self.err("TypeError", format!("unsupported format string passed to {t}.__format__"), sp)
+            }
+            Err(m) => self.err("ValueError", m, sp),
         }
     }
 
@@ -1159,7 +1673,7 @@ impl Interp {
         }
         Ok(slice_ix(n as i64, a, b, st))
     }
-    fn index(&mut self, i: &V, n: usize, what: &str, sp: Span) -> R<usize> {
+    pub fn index(&mut self, i: &V, n: usize, what: &str, sp: Span) -> R<usize> {
         let k = match i {
             V::Int(i) => *i,
             V::Bool(b) => *b as i64,
@@ -1176,14 +1690,15 @@ impl Interp {
         }
         Ok(j as usize)
     }
-    fn key_error<T>(&mut self, k: &V, sp: Span) -> R<T> {
+    pub fn key_error<T>(&mut self, k: &V, sp: Span) -> R<T> {
         let class = self.cs.exc("KeyError");
-        let obj = V::Obj(Rc::new(ObjO { class, f: RefCell::new(vec![tuple(vec![k.clone()])]) }));
-        Err(self.raise(obj, sp))
+        let o = obj(class, vec![tuple(vec![k.clone()])]);
+        Err(self.raise(o, sp, false))
     }
-    fn hashable(&mut self, k: &V, sp: Span) -> R<()> {
+    pub(crate) fn hashable(&mut self, k: &V, sp: Span) -> R<()> {
         let bad = match k {
             V::List(_) | V::Dict(_) => true,
+            V::Bytes(b) => b.array,
             V::Set(s) => !s.frozen,
             V::Tuple(t) => {
                 for x in t.iter() {
@@ -1192,10 +1707,27 @@ impl Interp {
                 false
             }
             V::Obj(o) => {
-                let c = &self.cs.v[o.class as usize];
-                (c.dataclass && !c.frozen || self.cs.method(o.class, "__eq__").is_some())
-                    && self.cs.method(o.class, "__hash__").is_none()
-                    && !c.is_enum
+                // The nearest class that says anything about equality decides.
+                let mut bad = false;
+                for k in &self.cs.v[o.class as usize].mro {
+                    let c = &self.cs.v[*k as usize];
+                    if c.methods.contains_key("__hash__") || c.is_enum || c.named_tuple {
+                        break;
+                    }
+                    let data = c.decl.as_ref().is_some_and(|d| d.is_dataclass()) && !c.no_eq;
+                    let forced = c.decl.as_ref().is_some_and(|d| d.dataclass_flag("unsafe_hash"));
+                    if data && (c.frozen || forced) {
+                        break;
+                    }
+                    if data || c.methods.contains_key("__eq__") {
+                        bad = true;
+                        break;
+                    }
+                    if matches!(c.mixin, Some("list" | "dict" | "set")) && c.bases.is_empty() {
+                        bad = true;
+                    }
+                }
+                bad
             }
             _ => false,
         };
@@ -1210,15 +1742,33 @@ impl Interp {
             V::List(l) => {
                 let n = l.v.borrow().len();
                 let what = if l.deque { "deque" } else { "list" };
+                if let V::Slice(p) = i {
+                    return self.by_slice(a, &p.clone(), n, sp);
+                }
                 let k = self.index(i, n, what, sp)?;
                 let v = l.v.borrow()[k].clone();
                 Ok(v)
             }
             V::Str(t) => {
+                if let V::Slice(p) = i {
+                    return self.by_slice(a, &p.clone(), t.len(), sp);
+                }
                 let k = self.index(i, t.len(), "string", sp)?;
                 Ok(s(t.at(k).to_string()))
             }
+            V::Bytes(b) => {
+                let n = b.b.borrow().len();
+                if let V::Slice(p) = i {
+                    return self.by_slice(a, &p.clone(), n, sp);
+                }
+                let k = self.index(i, n, if b.array { "bytearray" } else { "index" }, sp)?;
+                let x = b.b.borrow()[k];
+                Ok(V::Int(x as i64))
+            }
             V::Tuple(t) => {
+                if let V::Slice(p) = i {
+                    return self.by_slice(a, &p.clone(), t.len(), sp);
+                }
                 let k = self.index(i, t.len(), "tuple", sp)?;
                 Ok(t[k].clone())
             }
@@ -1238,11 +1788,29 @@ impl Interp {
                     _ => self.key_error(i, sp),
                 }
             }
-            V::Range(s, st, n) => {
-                let k = self.index(i, *n as usize, "range object", sp)?;
-                Ok(V::Int(s + k as i64 * st))
+            V::Range(r) => {
+                let k = self.index(i, r.2 as usize, "range object", sp)?;
+                Ok(V::Int(r.0 + k as i64 * r.1))
             }
-            V::Obj(_) => self.method(a, "__getitem__", vec![i.clone()], vec![], sp),
+            V::Obj(o) => {
+                if self.cs.has(o.class, "__getitem__") {
+                    return self.method(a, "__getitem__", vec![i.clone()], vec![], sp);
+                }
+                match self.inner(a) {
+                    Some(V::Dict(d)) if self.cs.has(o.class, "__missing__") => {
+                        let v = d.d.borrow().get(i).cloned();
+                        match v {
+                            Some(v) => Ok(v),
+                            None => self.method(a, "__missing__", vec![i.clone()], vec![], sp),
+                        }
+                    }
+                    Some(x) => self.get_item(&x, i, sp),
+                    None => {
+                        let t = self.type_name(a);
+                        self.err("TypeError", format!("'{t}' object is not subscriptable"), sp)
+                    }
+                }
+            }
             V::Fn(f) => {
                 if let FnV::Class(c) = **f {
                     if let (true, V::Str(n)) = (self.cs.v[c as usize].is_enum, i) {
@@ -1251,8 +1819,26 @@ impl Interp {
                         }
                         return self.key_error(i, sp);
                     }
+                    if let Some((f, _, k)) = self.cs.method(c, "__class_getitem__") {
+                        let free = self.mfree(k, &f);
+                        return self.call_user(&f, &free, vec![a.clone(), i.clone()], vec![], sp);
+                    }
+                    return Ok(a.clone());
                 }
-                self.err("TypeError", "object is not subscriptable", sp)
+                if let FnV::Match(m) = &**f {
+                    return self.match_method(m, "group", vec![i.clone()], vec![], sp);
+                }
+                if let FnV::Builtin(b) = &**f {
+                    if self.is_type(b) || prelude::TYPE_NAMES.contains(&&**b) {
+                        return Ok(match (&**b, i) {
+                            ("Optional", _) => V::Fn(Rc::new(FnV::Union(vec![i.clone(), V::None]))),
+                            ("Union", V::Tuple(t)) => V::Fn(Rc::new(FnV::Union(t.to_vec()))),
+                            _ => a.clone(),
+                        });
+                    }
+                }
+                let t = self.type_name(a);
+                self.err("TypeError", format!("'{t}' object is not subscriptable"), sp)
             }
             _ => {
                 let t = self.type_name(a);
@@ -1261,59 +1847,6 @@ impl Interp {
         }
     }
 
-    pub fn attr(&mut self, v: &V, n: &str, sp: Span) -> R<V> {
-        match v {
-            V::Obj(o) => {
-                if let Some(i) = self.cs.field(o.class, n) {
-                    let x = o.f.borrow()[i].clone();
-                    if !matches!(x, V::Undef) {
-                        return Ok(x);
-                    }
-                }
-                if let Some((f, k, c)) = self.cs.method(o.class, n) {
-                    let bound = match k {
-                        MKind::Static => None,
-                        MKind::Class => Some(self.classes[c as usize].clone()),
-                        MKind::Property => return self.call_user(&f, &Rc::new(vec![]), vec![v.clone()], vec![], sp),
-                        MKind::Normal => Some(v.clone()),
-                    };
-                    return Ok(V::Fn(Rc::new(FnV::User { f, free: Rc::new(vec![]), bound, defs: Rc::new(vec![]) })));
-                }
-                if let Some((c, i)) = self.cs.static_var(o.class, n) {
-                    return Ok(self.statics[c as usize][i].clone());
-                }
-                if n == "__class__" {
-                    return Ok(self.classes[o.class as usize].clone());
-                }
-            }
-            V::Fn(f) => {
-                if n == "__name__" {
-                    return Ok(s(match &**f {
-                        FnV::Class(c) => self.cs.v[*c as usize].name.to_string(),
-                        FnV::User { f, .. } => f.name.to_string(),
-                        FnV::Builtin(b) => b.to_string(),
-                        FnV::Method(_, n) => n.to_string(),
-                        _ => "function".into(),
-                    }));
-                }
-                if let FnV::Class(c) = **f {
-                    if let Some((c, i)) = self.cs.static_var(c, n) {
-                        return Ok(self.statics[c as usize][i].clone());
-                    }
-                    if let Some((f, k, _)) = self.cs.method(c, n) {
-                        let bound = (k == MKind::Class).then(|| v.clone());
-                        return Ok(V::Fn(Rc::new(FnV::User { f, free: Rc::new(vec![]), bound, defs: Rc::new(vec![]) })));
-                    }
-                }
-                if matches!(&**f, FnV::Builtin(_)) {
-                    return Ok(V::Fn(Rc::new(FnV::Builtin(format!(".{n}").into()))));
-                }
-            }
-            _ => return Ok(V::Fn(Rc::new(FnV::Method(v.clone(), n.into())))),
-        }
-        let t = self.type_name(v);
-        self.err("AttributeError", format!("'{t}' object has no attribute '{n}'"), sp)
-    }
 
     pub fn type_name(&self, v: &V) -> String {
         match v {
@@ -1332,6 +1865,7 @@ impl Interp {
             V::Tuple(_) => "tuple",
             V::Dict(d) => match d.kind {
                 DK::Plain => "dict",
+                DK::Ordered => "OrderedDict",
                 DK::Default => "defaultdict",
                 DK::Counter => "Counter",
             },
@@ -1345,12 +1879,38 @@ impl Interp {
             V::Range(..) => "range",
             V::Obj(o) => return self.cs.v[o.class as usize].name.to_string(),
             V::Fn(f) => match &**f {
-                FnV::Class(_) => "type",
+                FnV::Class(c) => {
+                    let c = &self.cs.v[*c as usize];
+                    if c.is_enum {
+                        "EnumType"
+                    } else if c.decl.iter().any(|d| d.bases.iter().any(|b| dec_name(b) == "ABC")) {
+                        "ABCMeta"
+                    } else {
+                        "type"
+                    }
+                }
+                FnV::Builtin(b) if self.is_type(b) => "type",
+                FnV::Builtin(b) if &**b == "NotImplemented" => "NotImplementedType",
+                FnV::Builtin(b) if &**b == "Ellipsis" => "ellipsis",
                 FnV::Builtin(_) => "builtin_function_or_method",
+                FnV::User { bound: Some(_), .. } => "method",
+                FnV::Partial(..) => "functools.partial",
+                FnV::Memo(..) => "functools._lru_cache_wrapper",
+                FnV::Super(_, _, None) => "super",
+                FnV::Object => "object",
+                FnV::Desc(0, _) => "property",
+                FnV::Union(_) => "types.UnionType",
+                FnV::Bag(n, _) => n,
+                FnV::Re(_) => "re.Pattern",
+                FnV::Match(_) => "re.Match",
                 _ => "function",
             },
-            V::Iter(_) => "generator",
-            V::File(_) => "file",
+            V::Iter(i) => i.name,
+            V::File(f) if f.path == "<string>" => "_io.StringIO",
+            V::File(_) => "_io.TextIOWrapper",
+            V::Bytes(b) => if b.array { "bytearray" } else { "bytes" },
+            V::View(_, k) => crate::iters::VIEWS[*k as usize].0,
+            V::Slice(_) => "slice",
             V::Undef | V::Cell(_) => "undefined",
         }
         .into()
@@ -1359,6 +1919,27 @@ impl Interp {
     // --------------------------------------------------------------- calls
 
     fn call_expr(&mut self, e: &Expr, f: &Expr, args: &[Expr], kw: &[(Rc<str>, Expr)], fr: &mut Frame) -> R<V> {
+        if let (EK::Name(n, r), true) = (&f.k, kw.is_empty()) {
+            // A function of the program's own, called in the plainest way.
+            if matches!(r.get(), Res::Func(_) | Res::Local(_) | Res::Free(_) | Res::Global(_)) {
+                let fv = self.load(r.get(), n, fr, f.span)?;
+                if let V::Fn(u) = &fv {
+                    if let FnV::User { f: g, free, bound: None, defs } = &**u {
+                        if g.decorators.is_empty() {
+                            let a = self.items(args, g.plain.get().saturating_sub(2) as usize, fr)?;
+                            return self.call_with(g, free, defs, a, vec![], e.span);
+                        }
+                    }
+                }
+                let a = self.items(args, 0, fr)?;
+                return self.call(&fv, a, vec![], e.span);
+            }
+        }
+        if let (Some(Res::Builtin(b)), true) = (self.m.res(f), kw.is_empty()) {
+            if let Some(v) = self.short_cut(b, args, fr, e.span)? {
+                return Ok(v);
+            }
+        }
         // Forms that need the expression, not its value.
         if let Some(b) = self.m.clone().builtin(f) {
             if let ("any" | "all" | "next", Some(Expr { k: EK::Comp(CompKind::Gen, a, _, fs), .. })) = (b, args.first()) {
@@ -1386,58 +1967,201 @@ impl Interp {
                 });
             }
         }
+        if let EK::Name(n, r) = &f.k {
+            if &**n == "super" && matches!(r.get(), Res::Builtin(_)) {
+                return self.make_super(args, fr, e.span);
+            }
+            if matches!(&**n, "locals" | "globals") && matches!(r.get(), Res::Builtin(_)) {
+                return Ok(self.scope_dict(n, fr));
+            }
+        }
         if let EK::Attr(o, n) = &f.k {
-            // super().method(...)
-            if let EK::Call(sf, ..) = &o.k {
-                if self.m.builtin(sf) == Some("super") {
-                    let me = match fr.l.first() {
-                        Some(V::Cell(c)) => c.borrow().clone(),
-                        Some(v) => v.clone(),
-                        None => V::None,
-                    };
-                    let cls = self.cs.owner.get(&fr.f.id).copied().unwrap_or(0);
-                    let base = self.cs.v[cls as usize].base;
-                    let a = self.items(args, fr)?;
+            if let EK::Attr(x, d) = &o.k {
+                if &**d == "__dict__" && matches!(&**n, "update" | "setdefault") {
+                    // `self.__dict__` is a copy here, so changes go to the object itself.
+                    let ov = self.eval(x, fr)?;
+                    let a = self.items(args, 0, fr)?;
                     let k = self.kwargs(kw, fr)?;
-                    if let Some(b) = base {
-                        if let Some((f, ..)) = self.cs.method(b, n) {
-                            let mut v = vec![me];
-                            v.extend(a);
-                            return self.call_user(&f, &Rc::new(vec![]), v, k, e.span);
-                        }
-                        if &**n == "__init__" {
-                            self.default_init(b, &me, a, k, e.span)?;
-                            return Ok(V::None);
-                        }
-                        if &**n == "__str__" || &**n == "__repr__" {
-                            return Ok(s(self.exc_str(&me, e.span)?));
-                        }
+                    let v = self.builtin("dict", a, k, e.span)?;
+                    for (k, v) in self.pairs(&v, e.span)? {
+                        self.native_call(u32::MAX, &ov, "__setattr__", vec![k, v], vec![], e.span)?;
                     }
-                    if &**n == "__init__" {
-                        return Ok(V::None);
-                    }
-                    return self.err("AttributeError", format!("'super' object has no attribute '{n}'"), e.span);
+                    return Ok(V::None);
                 }
             }
             if self.m.res(f).is_none() {
-                let ov = self.eval(o, fr)?;
-                let a = self.items(args, fr)?;
+                let ov = self.operand(o, fr)?;
+                match (&ov, args, &**n) {
+                    (V::List(l), [x], "append") if kw.is_empty() && l.maxlen.is_none() && !matches!(x.k, EK::Star(_)) => {
+                        let x = self.eval(x, fr)?;
+                        l.v.borrow_mut().push_back(x);
+                        return Ok(V::None);
+                    }
+                    (V::Obj(o), ..) if kw.is_empty() && o.x.borrow().is_empty() && self.cs.field(o.class, n).is_none() => {
+                        // A method of the program's own, with the object as its first argument.
+                        if let Some((g, MKind::Normal, k)) = self.cs.method(o.class, n) {
+                            if !self.is_memo(&g) {
+                                let mut a = Vec::with_capacity((args.len() + 1).max(g.plain.get().saturating_sub(2) as usize));
+                                a.push(ov.clone());
+                                self.items_to(args, &mut a, fr)?;
+                                // Working out the arguments may have changed what the name means.
+                                if o.x.borrow().is_empty() {
+                                    let free = self.mfree(k, &g);
+                                    return self.call_user(&g, &free, a, vec![], e.span);
+                                }
+                                a.remove(0);
+                                return self.method(&ov, n, a, vec![], e.span);
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+                let a = self.items(args, 0, fr)?;
                 let k = self.kwargs(kw, fr)?;
                 return self.method(&ov, n, a, k, e.span);
             }
         }
         let fv = self.eval(f, fr)?;
-        let a = self.items(args, fr)?;
+        let a = match (args, &fv) {
+            ([Expr { k: EK::Comp(CompKind::Gen, a, _, fs), .. }, rest @ ..], V::Fn(g)) if matches!(&**g, FnV::Builtin(b) if matches!(&**b,
+                "sum" | "min" | "max" | "list" | "tuple" | "set" | "frozenset" | "dict" | "sorted" | "collections.Counter" | "collections.deque")) =>
+            {
+                let mut out = vec![];
+                self.comp(fs, 0, fr, &mut |me, fr| {
+                    out.push(me.eval(a, fr)?);
+                    Ok(true)
+                })?;
+                let mut v = vec![iter_vec(out)];
+                v.extend(self.items(rest, 0, fr)?);
+                v
+            }
+            _ => self.items(args, 0, fr)?,
+        };
         let k = self.kwargs(kw, fr)?;
         self.call(&fv, a, k, e.span)
     }
+    /// The handful of built-in functions that loops call most.
+    fn short_cut(&mut self, b: u32, args: &[Expr], fr: &mut Frame, sp: Span) -> R<Option<V>> {
+        let q = self.codes[b as usize];
+        if q == Q::No || args.iter().any(|a| matches!(a.k, EK::Star(_) | EK::Comp(CompKind::Gen, ..))) {
+            return Ok(None);
+        }
+        let v = match args {
+            [x] if !matches!(q, Q::Max | Q::Min) => {
+                let x = self.operand(x, fr)?;
+                match (q, &x) {
+                    (Q::Len, V::List(l)) => V::Int(l.v.borrow().len() as i64),
+                    (Q::Len, V::Str(t)) => V::Int(t.len() as i64),
+                    (Q::Len, V::Tuple(t)) => V::Int(t.len() as i64),
+                    (Q::Len, V::Dict(d)) => V::Int(d.d.borrow().len() as i64),
+                    (Q::Len, V::Set(d)) => V::Int(d.d.borrow().len() as i64),
+                    (Q::Abs, V::Int(i)) if *i != i64::MIN => V::Int(i.abs()),
+                    (Q::Abs, V::Float(f)) => V::Float(f.abs()),
+                    (Q::Range, V::Int(n)) => range(0, 1, (*n).max(0)),
+                    (Q::Sqrt, V::Float(f)) if *f >= 0.0 && f.is_finite() => V::Float(f.sqrt()),
+                    (Q::Ord, V::Str(t)) if t.s.len() == 1 => V::Int(t.s.as_bytes()[0] as i64),
+                    _ => {
+                        let b = self.m.builtins[b as usize].clone();
+                        self.builtin(&b, vec![x], vec![], sp)?
+                    }
+                }
+            }
+            [x, y] if matches!(q, Q::Max | Q::Min) => {
+                let x = self.operand(x, fr)?;
+                let y = self.operand(y, fr)?;
+                match (q, &x, &y) {
+                    (Q::Max, V::Int(a), V::Int(b)) => V::Int(*a.max(b)),
+                    (Q::Min, V::Int(a), V::Int(b)) => V::Int(*a.min(b)),
+                    (Q::Max, V::Float(a), V::Float(b)) => V::Float(if b > a { *b } else { *a }),
+                    (Q::Min, V::Float(a), V::Float(b)) => V::Float(if b < a { *b } else { *a }),
+                    _ => {
+                        let b = self.m.builtins[b as usize].clone();
+                        self.builtin(&b, vec![x, y], vec![], sp)?
+                    }
+                }
+            }
+            _ => return Ok(None),
+        };
+        Ok(Some(v))
+    }
+    fn make_super(&mut self, args: &[Expr], fr: &mut Frame, sp: Span) -> R<V> {
+        let (k, me) = if args.len() == 2 {
+            let (c, me) = (self.eval(&args[0], fr)?, self.eval(&args[1], fr)?);
+            match &c {
+                V::Fn(f) => match **f {
+                    FnV::Class(c) => (c, me),
+                    _ => return self.err("TypeError", "super() argument 1 must be a type", sp),
+                },
+                _ => return self.err("TypeError", "super() argument 1 must be a type", sp),
+            }
+        } else {
+            let me = match fr.l.first() {
+                Some(V::Cell(c)) => c.borrow().clone(),
+                Some(v) => v.clone(),
+                None => V::None,
+            };
+            let Some(k) = self.cs.owner.get(&fr.f.id).copied() else {
+                return self.err("RuntimeError", "super(): no arguments", sp);
+            };
+            (k, me)
+        };
+        let c = match &me {
+            V::Obj(o) => o.class,
+            V::Fn(f) => match **f {
+                FnV::Class(c) => c,
+                _ => return self.err("RuntimeError", "super(): no arguments", sp),
+            },
+            _ => return self.err("RuntimeError", "super(): no arguments", sp),
+        };
+        Ok(V::Fn(Rc::new(FnV::Super(self.live(k, c), me, None))))
+    }
+    fn scope_dict(&mut self, n: &str, fr: &Frame) -> V {
+        let mut d = Dict::default();
+        if n == "globals" || fr.f.id == u32::MAX {
+            d.insert(s("__name__"), s(self.name));
+            for (n, v) in self.m.globals.iter().zip(&self.g) {
+                if !matches!(v, V::Undef) {
+                    d.insert(s(&**n), v.clone())
+                }
+            }
+            for (i, f) in self.m.funcs.iter().enumerate().filter(|f| f.1.span.s < self.m.user_len) {
+                d.insert(s(&*f.name), self.funcs[i].clone())
+            }
+            for (i, c) in self.m.classes.iter().enumerate().filter(|c| c.1.span.s < self.m.user_len) {
+                d.insert(s(&*c.name), self.classes[i].clone())
+            }
+        } else {
+            for (n, v) in fr.f.scope.borrow().locals.iter().zip(&fr.l) {
+                let v = if let V::Cell(c) = v { c.borrow().clone() } else { v.clone() };
+                if !matches!(v, V::Undef) && !n.contains('.') {
+                    d.insert(s(&**n), v)
+                }
+            }
+        }
+        dict(d)
+    }
     fn kwargs(&mut self, kw: &[(Rc<str>, Expr)], fr: &mut Frame) -> R<Vec<(Rc<str>, V)>> {
-        kw.iter().map(|(n, e)| Ok((n.clone(), self.eval(e, fr)?))).collect()
+        let mut out: Vec<(Rc<str>, V)> = Vec::with_capacity(kw.len());
+        for (n, e) in kw {
+            let v = self.eval(e, fr)?;
+            if &**n != "**" {
+                out.push((n.clone(), v));
+                continue;
+            }
+            for (k, v) in self.pairs(&v, e.span)? {
+                let V::Str(k) = &k else { return self.err("TypeError", "keywords must be strings", e.span) };
+                if out.iter().any(|x| *x.0 == *k.s) {
+                    return self.err("TypeError", format!("got multiple values for keyword argument '{}'", k.s), e.span);
+                }
+                out.push(((*k.s).into(), v));
+            }
+        }
+        Ok(out)
     }
 
-    pub fn call(&mut self, f: &V, args: Vec<V>, kw: Vec<(Rc<str>, V)>, sp: Span) -> R<V> {
+    pub fn call(&mut self, f: &V, args: Vec<V>, mut kw: Vec<(Rc<str>, V)>, sp: Span) -> R<V> {
         let V::Fn(fv) = f else {
-            if let V::Obj(_) = f {
+            if matches!(f, V::Obj(o) if self.cs.has(o.class, "__call__")) {
                 return self.method(f, "__call__", args, kw, sp);
             }
             let t = self.type_name(f);
@@ -1453,32 +2177,51 @@ impl Interp {
                     }
                     None => args,
                 };
-                if !f.decorators.is_empty() && bound.is_none() && self.is_memo(f) {
-                    let key = tuple(args.clone());
+                // A function inside another gets a new cache each time it is made; see `memoize`.
+                let inner = || f.qual.borrow().as_ref().is_some_and(|q| q.contains("<locals>"));
+                if !f.decorators.is_empty() && self.is_memo(f) && !f.wrapped.get() && !inner() {
+                    let key = memo_key(&args, &kw);
                     self.hashable(&key, sp)?;
-                    if let Some(v) = self.memo.get(&f.id).and_then(|m| m.get(&key)) {
-                        return Ok(v.clone());
+                    let d = f.decorators.iter().find(|d| matches!(dec_name(d), "cache" | "lru_cache")).unwrap();
+                    let max = self.memo_size(d, &mut Frame { l: vec![], free: self.nothing.clone(), f: f.clone() })?;
+                    if let Some(m) = self.memo.get_mut(&f.id) {
+                        if let Some(v) = m.d.get(&key).cloned() {
+                            m.hits += 1;
+                            if max.is_some() {
+                                m.d.remove(&key);
+                                m.d.insert(key, v.clone());
+                            }
+                            return Ok(v);
+                        }
                     }
+                    self.memo.entry(f.id).or_default().misses += 1;
                     let v = self.call_with(f, free, defs, args, kw, sp)?;
-                    self.memo.entry(f.id).or_default().insert(key, v.clone());
+                    let m = self.memo.entry(f.id).or_default();
+                    m.d.insert(key, v.clone());
+                    trim(&mut m.d, max);
                     return Ok(v);
                 }
                 self.call_with(f, free, defs, args, kw, sp)
             }
-            FnV::Memo(g, m) => {
-                let key = tuple(args.clone());
+            FnV::Memo(g, m, n, max) => {
+                let key = memo_key(&args, &kw);
                 self.hashable(&key, sp)?;
-                if let Some(v) = m.borrow().get(&key) {
-                    return Ok(v.clone());
+                let hit = m.borrow().get(&key).cloned();
+                let [h, x] = n.get();
+                if let Some(v) = hit {
+                    n.set([h + 1, x]);
+                    if max.is_some() {
+                        let mut m = m.borrow_mut();
+                        m.remove(&key);
+                        m.insert(key, v.clone());
+                    }
+                    return Ok(v);
                 }
-                let FnV::User { f, free, defs, .. } = (match g {
-                    V::Fn(g) => &**g,
-                    _ => unreachable!(),
-                }) else {
-                    unreachable!()
-                };
-                let v = self.call_with(f, free, defs, args, kw, sp)?;
-                m.borrow_mut().insert(key, v.clone());
+                n.set([h, x + 1]);
+                let v = self.call(g, args, kw, sp)?;
+                let mut m = m.borrow_mut();
+                m.insert(key, v.clone());
+                trim(&mut m, *max);
                 Ok(v)
             }
             FnV::Class(c) => self.construct(*c, args, kw, sp),
@@ -1487,18 +2230,62 @@ impl Interp {
                 if let Some(m) = b.strip_prefix('.') {
                     let mut a = args;
                     if a.is_empty() {
-                        return self.err("TypeError", "method needs an argument", sp);
+                        return self.err("TypeError", format!("unbound method {m}() needs an argument"), sp);
                     }
                     let recv = a.remove(0);
+                    let recv = self.inner(&recv).filter(|_| !matches!(&recv, V::Obj(o) if self.cs.has(o.class, m))).unwrap_or(recv);
                     return self.method(&recv, m, a, kw, sp);
+                }
+                if let Some(m) = b.strip_prefix("object.") {
+                    if m == "__new__" {
+                        return self.native_call(u32::MAX, &V::None, m, args, kw, sp);
+                    }
+                    let mut a = args;
+                    if a.is_empty() {
+                        return self.err("TypeError", format!("unbound method object.{m}() needs an argument"), sp);
+                    }
+                    let me = a.remove(0);
+                    return self.native_call(u32::MAX, &me, m, a, kw, sp);
                 }
                 self.builtin(&b, args, kw, sp)
             }
             FnV::Method(r, n) => self.method(r, n, args, kw, sp),
             FnV::CmpKey(_) => Ok(V::None),
+            FnV::Partial(g, a, k) => {
+                let mut v = a.clone();
+                v.extend(args);
+                for (n, x) in k {
+                    if !kw.iter().any(|k| k.0 == *n) {
+                        kw.push((n.clone(), x.clone()));
+                    }
+                }
+                self.call(g, v, kw, sp)
+            }
+            FnV::Getter(attr, names) => {
+                let Some(x) = args.first() else { return self.err("TypeError", "expected 1 argument, got 0", sp) };
+                let mut out = vec![];
+                for n in names {
+                    out.push(match n {
+                        V::Str(n) if *attr => {
+                            let mut v = x.clone();
+                            for p in n.s.split('.') {
+                                v = self.attr(&v, p, sp)?;
+                            }
+                            v
+                        }
+                        n => self.get_item(x, n, sp)?,
+                    });
+                }
+                Ok(if out.len() == 1 { out.pop().unwrap() } else { tuple(out) })
+            }
+            FnV::Super(k, me, Some(n)) => self.native_call(*k, me, n, args, kw, sp),
+            _ => {
+                let t = self.type_name(f);
+                self.err("TypeError", format!("'{t}' object is not callable"), sp)
+            }
         }
     }
-    fn is_memo(&self, f: &Func) -> bool {
+    pub(crate) fn is_memo(&self, f: &Func) -> bool {
         fn nm(d: &Expr) -> &str {
             match &d.k {
                 EK::Name(n, _) | EK::Attr(_, n) => n,
@@ -1512,19 +2299,32 @@ impl Interp {
     pub fn call_user(&mut self, f: &Rc<Func>, free: &Rc<Vec<V>>, args: Vec<V>, kw: Vec<(Rc<str>, V)>, sp: Span) -> R<V> {
         self.call_with(f, free, &[], args, kw, sp)
     }
-    fn call_with(&mut self, f: &Rc<Func>, free: &Rc<Vec<V>>, defs: &[V], args: Vec<V>, kw: Vec<(Rc<str>, V)>, sp: Span) -> R<V> {
+    pub(crate) fn call_with(&mut self, f: &Rc<Func>, free: &Rc<Vec<V>>, defs: &[V], args: Vec<V>, kw: Vec<(Rc<str>, V)>, sp: Span) -> R<V> {
         self.tick()?;
         if self.depth >= self.max_depth {
             return self.err("RecursionError", "maximum recursion depth exceeded", sp);
         }
+        let np = f.params.len();
+        if f.plain.get() == 0 {
+            let easy = !f.has_yield.get() && !f.params.iter().any(|p| p.star || p.dstar || p.kwonly);
+            f.plain.set(if easy { f.scope.borrow().locals.len().max(np) as u32 + 2 } else { 1 });
+        }
+        if f.plain.get() > 1 && args.len() == np && kw.is_empty() {
+            let mut l = args;
+            l.resize(f.plain.get() as usize - 2, V::Undef);
+            return self.run_body(f, Frame { l, free: free.clone(), f: f.clone() }, sp);
+        }
         let nl = f.scope.borrow().locals.len();
         let mut fr = Frame { l: Vec::with_capacity(nl), free: free.clone(), f: f.clone() };
-        let np = f.params.len();
         let star = f.params.iter().position(|p| p.star);
+        let rest = f.params.iter().position(|p| p.dstar);
         let npos = star.unwrap_or(f.params.iter().position(|p| p.kwonly).unwrap_or(np));
         let na = args.len();
         if na > npos && star.is_none() {
-            let m = format!("{}() takes {npos} positional argument{} but {na} {} given", f.name, if npos == 1 { "" } else { "s" }, if na == 1 { "was" } else { "were" });
+            let least = f.params[..npos].iter().filter(|p| p.default.is_none()).count();
+            let takes = if least < npos { format!("from {least} to {npos}") } else { npos.to_string() };
+            let one = npos == 1 && least == npos;
+            let m = format!("{}() takes {takes} positional argument{} but {na} {} given", self.qual(f), if one { "" } else { "s" }, if na == 1 { "was" } else { "were" });
             return self.err("TypeError", m, sp);
         }
         let mut it = args.into_iter();
@@ -1533,46 +2333,64 @@ impl Interp {
         if let Some(i) = star {
             fr.l[i] = tuple(it.collect());
         }
+        let mut more = Dict::default();
         for (n, v) in kw {
-            match f.params.iter().position(|p| p.name == n && !p.star) {
+            match f.params.iter().position(|p| p.name == n && !p.star && !p.dstar) {
                 Some(i) if matches!(fr.l[i], V::Undef) => fr.l[i] = v,
-                Some(_) => return self.err("TypeError", format!("{}() got multiple values for argument '{n}'", f.name), sp),
-                None => return self.err("TypeError", format!("{}() got an unexpected keyword argument '{n}'", f.name), sp),
+                Some(_) => return self.err("TypeError", format!("{}() got multiple values for argument '{n}'", self.qual(f)), sp),
+                None if rest.is_some() => more.insert(s(&*n), v),
+                None => {
+                    let near = crate::resolve::closest(&n, f.params.iter().map(|p| &*p.name));
+                    let m = format!("{}() got an unexpected keyword argument '{n}'{}", self.qual(f), near.map_or(String::new(), |c| format!(". Did you mean '{c}'?")));
+                    return self.err("TypeError", m, sp);
+                }
             }
         }
+        if let Some(i) = rest {
+            fr.l[i] = dict(more);
+        }
+        let mut lost: Vec<String> = vec![];
+        let mut lost_kw: Vec<String> = vec![];
         for (i, p) in f.params.iter().enumerate() {
             if let V::Undef = fr.l[i] {
                 match &p.default {
                     Some(_) if !defs.is_empty() => fr.l[i] = defs[i].clone(),
+                    Some(_) if self.defaults.contains_key(&f.id) => fr.l[i] = self.defaults[&f.id][i].clone(),
                     Some(d) => {
-                        // Defaults are evaluated in the defining scope; only constants and globals reach here.
-                        let mut outer = Frame { l: vec![], free: Rc::new(vec![]), f: f.clone() };
+                        // Only constants reach here: the rest were evaluated when the `def` ran.
+                        let mut outer = Frame { l: vec![], free: self.nothing.clone(), f: f.clone() };
                         fr.l[i] = self.eval(d, &mut outer)?
                     }
                     None if p.star => fr.l[i] = tuple(vec![]),
-                    None => {
-                        return self.err("TypeError", format!("{}() missing 1 required positional argument: '{}'", f.name, p.name), sp)
-                    }
-                }
-            }
-            if let (V::Int(k), Some(Expr { k: EK::Name(n, _), .. })) = (&fr.l[i], &p.ann) {
-                if &**n == "float" {
-                    fr.l[i] = V::Float(*k as f64);
+                    None if p.kwonly => lost_kw.push(format!("'{}'", p.name)),
+                    None => lost.push(format!("'{}'", p.name)),
                 }
             }
         }
+        if !lost.is_empty() || !lost_kw.is_empty() {
+            let (v, what) = if lost.is_empty() { (lost_kw, "keyword-only") } else { (lost, "positional") };
+            let m = format!("{}() missing {} required {what} argument{}: {}", self.qual(f), v.len(), if v.len() == 1 { "" } else { "s" }, crate::objects::list_and(&v));
+            return self.err("TypeError", m, sp);
+        }
+        if f.has_yield.get() {
+            let sc = f.scope.borrow();
+            for (i, b) in sc.boxed.iter().enumerate() {
+                if *b && !matches!(fr.l[i], V::Cell(_)) {
+                    let v = std::mem::replace(&mut fr.l[i], V::Undef);
+                    fr.l[i] = V::Cell(Rc::new(RefCell::new(v)));
+                }
+            }
+            drop(sc);
+            return Ok(self.generator(fr));
+        }
+        self.run_body(f, fr, sp)
+    }
+    fn run_body(&mut self, f: &Rc<Func>, mut fr: Frame, sp: Span) -> R<V> {
         self.depth += 1;
         let r = self.block(&f.body, &mut fr);
         self.depth -= 1;
         match r {
-            Ok(Flow::Return(v)) => {
-                if let (V::Int(k), Some(Expr { k: EK::Name(n, _), .. })) = (&v, &f.ret) {
-                    if &**n == "float" {
-                        return Ok(V::Float(*k as f64));
-                    }
-                }
-                Ok(v)
-            }
+            Ok(Flow::Return(v)) => Ok(v),
             Ok(_) => Ok(V::None),
             Err(e) => {
                 let mut e = self.traced(e, &fr);
@@ -1587,92 +2405,28 @@ impl Interp {
         }
     }
 
-    fn construct(&mut self, c: u32, args: Vec<V>, kw: Vec<(Rc<str>, V)>, sp: Span) -> R<V> {
-        let cs = self.cs.clone();
-        let ci = &cs.v[c as usize];
-        if ci.is_enum {
-            for v in self.statics[c as usize].clone() {
-                let x = self.attr(&v, "value", sp)?;
-                if self.eq(&x, &args[0], sp)? {
-                    return Ok(v);
-                }
-            }
-            let r = self.repr(&args[0], sp)?;
-            return self.err("ValueError", format!("{r} is not a valid {}", ci.name), sp);
+    /// `Class.method` or `outer.<locals>.inner`, as error messages have it.
+    pub fn qual(&self, f: &Func) -> String {
+        let n = if f.is_lambda { "<lambda>" } else { &*f.name };
+        match f.qual.borrow().as_ref() {
+            Some(q) => q.to_string(),
+            None => match self.cs.owner.get(&f.id) {
+                Some(c) => format!("{}.{n}", self.cs.v[*c as usize].qual),
+                None => n.split_once("__").filter(|x| !x.0.is_empty() && !x.1.is_empty() && f.span.s >= self.m.user_len).map_or(n, |x| x.1).to_string(),
+            },
         }
-        let o = V::Obj(Rc::new(ObjO { class: c, f: RefCell::new(vec![V::Undef; ci.fields.len()]) }));
-        if let Some((f, ..)) = cs.method(c, "__init__") {
-            if ci.is_exc {
-                self.set_attr(&o, "args", tuple(args.clone()), sp)?;
-            }
-            let mut v = vec![o.clone()];
-            v.extend(args);
-            self.call_user(&f, &Rc::new(vec![]), v, kw, sp)?;
-        } else {
-            self.default_init(c, &o, args, kw, sp)?;
-        }
-        Ok(o)
     }
-    /// Constructor behaviour of a class without `__init__`.
-    fn default_init(&mut self, c: u32, o: &V, args: Vec<V>, kw: Vec<(Rc<str>, V)>, sp: Span) -> R<()> {
-        let cs = self.cs.clone();
-        let ci = &cs.v[c as usize];
-        let V::Obj(obj) = o else { return Ok(()) };
-        if let Some((f, ..)) = cs.method(c, "__init__") {
-            let mut v = vec![o.clone()];
-            v.extend(args);
-            return self.call_user(&f, &Rc::new(vec![]), v, kw, sp).map(|_| ());
-        }
-        if ci.is_exc {
-            obj.f.borrow_mut()[0] = tuple(args);
-            return Ok(());
-        }
-        if !ci.dataclass {
-            if !args.is_empty() || !kw.is_empty() {
-                return self.err("TypeError", format!("{}() takes no arguments", ci.name), sp);
+    pub(crate) fn keep_defaults(&mut self, f: &Rc<Func>, fr: &mut Frame) -> R<()> {
+        let plain = |e: &Expr| matches!(e.k, EK::Int(_) | EK::Float(_) | EK::Str(_) | EK::Bool(_) | EK::None);
+        if f.params.iter().any(|p| p.default.as_ref().is_some_and(|d| !plain(d))) {
+            let mut v = vec![];
+            for p in &f.params {
+                v.push(match &p.default {
+                    Some(d) => self.eval(d, fr)?,
+                    None => V::Undef,
+                });
             }
-            return Ok(());
-        }
-        let nf = ci.init_fields.len();
-        if args.len() > nf {
-            let m = format!("{}.__init__() takes {} positional arguments but {} were given", ci.name, nf + 1, args.len() + 1);
-            return self.err("TypeError", m, sp);
-        }
-        let mut vals: Vec<Option<V>> = args.into_iter().map(Some).collect();
-        vals.resize(nf, None);
-        for (n, v) in kw {
-            match ci.init_fields.iter().position(|f| f.name == n) {
-                Some(i) => vals[i] = Some(v),
-                None => {
-                    return self.err("TypeError", format!("{}.__init__() got an unexpected keyword argument '{n}'", ci.name), sp)
-                }
-            }
-        }
-        for (f, v) in ci.init_fields.iter().zip(vals) {
-            let v = match (v, &f.default) {
-                (Some(v), _) => v,
-                (None, Some(d)) => {
-                    let mut fr = Frame { l: vec![], free: Rc::new(vec![]), f: self.m.main.clone() };
-                    if let Some(x) = default_factory(d) {
-                        let g = self.eval(x, &mut fr)?;
-                        self.call(&g, vec![], vec![], sp)?
-                    } else {
-                        self.eval(field_default(d).unwrap_or(d), &mut fr)?
-                    }
-                }
-                _ => {
-                    return self.err("TypeError", format!("{}.__init__() missing 1 required positional argument: '{}'", ci.name, f.name), sp)
-                }
-            };
-            let v = match (&v, &f.ann) {
-                (V::Int(k), Some(Expr { k: EK::Name(n, _), .. })) if &**n == "float" => V::Float(*k as f64),
-                _ => v,
-            };
-            let i = cs.field(c, &f.name).unwrap();
-            obj.f.borrow_mut()[i] = v;
-        }
-        if let Some((f, ..)) = cs.method(c, "__post_init__") {
-            self.call_user(&f, &Rc::new(vec![]), vec![o.clone()], vec![], sp)?;
+            self.defaults.insert(f.id, Rc::new(v));
         }
         Ok(())
     }
@@ -1690,7 +2444,9 @@ impl Interp {
             V::Tuple(t) => !t.is_empty(),
             V::Dict(d) => d.d.borrow().len() > 0,
             V::Set(d) => d.d.borrow().len() > 0,
-            V::Range(_, _, n) => *n > 0,
+            V::Range(r) => r.2 > 0,
+            V::Bytes(b) => !b.b.borrow().is_empty(),
+            V::View(d, _) => d.d.borrow().len() > 0,
             V::Obj(o) => {
                 if self.cs.method(o.class, "__bool__").is_some() {
                     let r = self.method(v, "__bool__", vec![], vec![], sp)?;
@@ -1700,13 +2456,16 @@ impl Interp {
                     let r = self.method(v, "__len__", vec![], vec![], sp)?;
                     return self.truthy(&r, sp);
                 }
-                true
+                match self.inner(v) {
+                    Some(x) => return self.truthy(&x, sp),
+                    None => true,
+                }
             }
             _ => true,
         })
     }
 
-    fn un(&mut self, op: UnOp, v: V, sp: Span) -> R<V> {
+    pub fn un(&mut self, op: UnOp, v: V, sp: Span) -> R<V> {
         if op == UnOp::Not {
             return Ok(V::Bool(!self.truthy(&v, sp)?));
         }
@@ -1716,9 +2475,36 @@ impl Interp {
             (UnOp::Neg, V::Big(b)) => big(-(**b).clone()),
             (UnOp::Neg, V::Float(f)) => V::Float(-f),
             (UnOp::Pos, V::Int(_) | V::Big(_) | V::Float(_)) => v,
+            (UnOp::Inv, V::Obj(o)) if self.is_flag(o.class) => self.flag_not(o),
             (UnOp::Inv, V::Int(i)) => V::Int(!i),
             (UnOp::Inv, V::Big(b)) => big(-(**b).clone() - 1),
-            (UnOp::Neg, V::Obj(_)) => return self.method(&v, "__neg__", vec![], vec![], sp),
+            (_, V::Obj(o)) => {
+                let m = match op {
+                    UnOp::Neg => "__neg__",
+                    UnOp::Pos => "__pos__",
+                    _ => "__invert__",
+                };
+                if self.cs.has(o.class, m) {
+                    return self.method(&v, m, vec![], vec![], sp);
+                }
+                if let Some(x) = self.inner(&v) {
+                    return self.un(op, x, sp);
+                }
+                let (t, o) = (self.type_name(&v), if op == UnOp::Neg { "-" } else if op == UnOp::Pos { "+" } else { "~" });
+                return self.err("TypeError", format!("bad operand type for unary {o}: '{t}'"), sp);
+            }
+            (UnOp::Neg | UnOp::Pos, V::Dict(d)) if d.kind == DK::Counter => {
+                let mut n = value_dict();
+                for (k, x) in d.d.borrow().iter() {
+                    if let V::Int(i) = x {
+                        let i = if op == UnOp::Neg { -i } else { *i };
+                        if i > 0 {
+                            n.insert(k.clone(), V::Int(i))
+                        }
+                    }
+                }
+                V::Dict(Rc::new(DictO { d: RefCell::new(n), kind: DK::Counter, factory: V::None }))
+            }
             _ => {
                 let t = self.type_name(&v);
                 let o = match op {
@@ -1759,7 +2545,10 @@ impl Interp {
                 o.push_str(&y.s);
                 return Ok(s(o));
             }
-            (Str(x), Int(n)) | (Int(n), Str(x)) if op == Op::Mul => return Ok(s(x.s.repeat((*n).max(0) as usize))),
+            (Str(x), Int(n)) | (Int(n), Str(x)) if op == Op::Mul => {
+                let n = self.times(*n, x.s.len(), sp)?;
+                return Ok(s(x.s.repeat(n)));
+            }
             (Str(x), _) if op == Op::Mod => return self.percent(&x.s, b, sp),
             (List(x), List(y)) if op == Op::Add => {
                 let mut v = x.v.borrow().clone();
@@ -1771,14 +2560,16 @@ impl Interp {
             }
             (List(x), Int(n)) | (Int(n), List(x)) if op == Op::Mul => {
                 let x = x.v.borrow();
-                let mut v = VecDeque::with_capacity(x.len() * (*n).max(0) as usize);
-                for _ in 0..*n {
+                let k = self.times(*n, x.len() * std::mem::size_of::<V>(), sp)?;
+                let mut v = VecDeque::with_capacity(x.len() * k);
+                for _ in 0..k {
                     v.extend(x.iter().cloned())
                 }
                 return Ok(list(v));
             }
             (Tuple(x), Int(n)) | (Int(n), Tuple(x)) if op == Op::Mul => {
-                return Ok(tuple((0..*n).flat_map(|_| x.iter().cloned()).collect()))
+                let k = self.times(*n, x.len() * std::mem::size_of::<V>(), sp)?;
+                return Ok(tuple((0..k).flat_map(|_| x.iter().cloned()).collect()))
             }
             (Set(x), Set(y)) => {
                 let (p, q) = (x.d.borrow(), y.d.borrow());
@@ -1795,40 +2586,80 @@ impl Interp {
                 }
                 return Ok(Set(Rc::new(SetO { d: RefCell::new(d), frozen: x.frozen })));
             }
-            (Dict(x), Dict(y)) if op == Op::BitOr => {
-                let mut d = x.d.borrow().clone();
-                y.d.borrow().iter().for_each(|(k, v)| d.insert(k.clone(), v.clone()));
-                return Ok(dict(d));
-            }
-            (Dict(x), Dict(y)) if x.kind == DK::Counter && y.kind == DK::Counter && matches!(op, Op::Add | Op::Sub) => {
+            (Dict(x), Dict(y)) if x.kind == DK::Counter && y.kind == DK::Counter && matches!(op, Op::Add | Op::Sub | Op::BitAnd | Op::BitOr) => {
                 let mut d = value_dict();
                 let keys: Vec<V> = x.d.borrow().keys().into_iter().chain(y.d.borrow().keys()).collect();
                 for k in keys {
                     let g = |m: &DictO| m.d.borrow().get(&k).cloned().unwrap_or(Int(0));
-                    let v = self.bin(op, &g(x), &g(y), sp)?;
-                    if matches!(v, Int(i) if i > 0) {
+                    let (p, q) = (g(x), g(y));
+                    let v = match op {
+                        Op::Add | Op::Sub => self.bin(op, &p, &q, sp)?,
+                        _ => {
+                            let less = self.order(&p, &q, "<", sp)? == Some(Ordering::Less);
+                            if less == (op == Op::BitAnd) { p } else { q }
+                        }
+                    };
+                    if self.order(&v, &Int(0), ">", sp)? == Some(Ordering::Greater) {
                         d.insert(k, v);
                     }
                 }
                 return Ok(Dict(Rc::new(DictO { d: RefCell::new(d), kind: DK::Counter, factory: None })));
             }
-            (Obj(o), _) if self.cs.method(o.class, dunder(op)).is_some() => {
-                return self.method(a, dunder(op), vec![b.clone()], vec![], sp)
+            (Dict(x), Dict(y)) if op == Op::BitOr => {
+                let mut d = x.d.borrow().clone();
+                y.d.borrow().iter().for_each(|(k, v)| d.insert(k.clone(), v.clone()));
+                return Ok(Dict(Rc::new(DictO { d: RefCell::new(d), kind: x.kind, factory: x.factory.clone() })));
             }
-            (_, Obj(o)) => {
-                let r = format!("__r{}", &dunder(op)[2..]);
-                if self.cs.method(o.class, &r).is_some() {
-                    return self.method(b, &r, vec![a.clone()], vec![], sp);
+            (View(..), _) | (_, View(..)) if matches!(op, Op::BitAnd | Op::BitOr | Op::Sub | Op::BitXor) => {
+                let (x, y) = (self.builtin("set", vec![a.clone()], vec![], sp)?, self.builtin("set", vec![b.clone()], vec![], sp)?);
+                return self.bin(op, &x, &y, sp);
+            }
+            (Bytes(x), Bytes(y)) if op == Op::Add => {
+                let v = [&x.b.borrow()[..], &y.b.borrow()[..]].concat();
+                return Ok(Bytes(Rc::new(BytesO { b: RefCell::new(v), array: x.array })));
+            }
+            (Bytes(x), Int(n)) | (Int(n), Bytes(x)) if op == Op::Mul => {
+                let n = self.times(*n, x.b.borrow().len(), sp)?;
+                return Ok(Bytes(Rc::new(BytesO { b: RefCell::new(x.b.borrow().repeat(n)), array: x.array })));
+            }
+            (List(_), List(_)) if op == Op::Add => {}
+            (Fn(_) | None, Fn(_) | None) if op == Op::BitOr => return Ok(Fn(Rc::new(FnV::Union(vec![a.clone(), b.clone()])))),
+            _ => {}
+        }
+        if matches!(a, Obj(_)) || matches!(b, Obj(_)) {
+            let (d, r) = (dunder(op), format!("__r{}", &dunder(op)[2..]));
+            let has = |me: &Self, v: &V, m: &str| matches!(v, Obj(o) if me.cs.has(o.class, m));
+            // A subclass on the right gets the first word.
+            let first = matches!((a, b), (Obj(x), Obj(y)) if x.class != y.class && self.cs.is_sub(y.class, x.class)) && has(self, b, &r);
+            for right in [first, !first] {
+                let (me, other, m) = if right { (b, a, &*r) } else { (a, b, d) };
+                if has(self, me, m) && !(right && !first && matches!((a, b), (Obj(x), Obj(y)) if x.class == y.class) && has(self, a, d)) {
+                    let v = self.method(me, m, vec![other.clone()], vec![], sp)?;
+                    if !not_impl(&v) {
+                        return Ok(v);
+                    }
                 }
             }
-            _ => {}
+            if let Some(v) = self.flag_op(op, a, b) {
+                return Ok(v);
+            }
+            let (x, y) = (self.inner(a), self.inner(b));
+            if x.is_some() || y.is_some() {
+                let (x, y) = (x.unwrap_or(a.clone()), y.unwrap_or(b.clone()));
+                if !matches!(x, Obj(_)) && !matches!(y, Obj(_)) {
+                    return self.bin(op, &x, &y, sp);
+                }
+            }
         }
         self.bad_op(op, a, b, sp)
     }
     fn bad_op<T>(&mut self, op: Op, a: &V, b: &V, sp: Span) -> R<T> {
         let (x, y) = (self.type_name(a), self.type_name(b));
-        let m = if op == Op::Add && x == "str" {
-            format!("can only concatenate str (not \"{y}\") to str")
+        let m = if op == Op::Add && matches!(&*x, "str" | "list" | "tuple") {
+            format!("can only concatenate {x} (not \"{y}\") to {x}")
+        } else if op == Op::Mul && matches!(&*x, "str" | "list" | "tuple") || op == Op::Mul && matches!(&*y, "str" | "list" | "tuple") {
+            let o = if matches!(&*x, "str" | "list" | "tuple") { &y } else { &x };
+            format!("can't multiply sequence by non-int of type '{o}'")
         } else {
             let o = if op == Op::Pow { "** or pow()" } else { op.sym() };
             format!("unsupported operand type(s) for {o}: '{x}' and '{y}'")
@@ -1862,6 +2693,7 @@ impl Interp {
                 }
                 u32::try_from(b).ok().and_then(|e| a.checked_pow(e))
             }
+            Op::MatMul => return self.bad_op(op, &V::Int(a), &V::Int(b), sp),
         };
         match r {
             Some(v) => Ok(V::Int(v)),
@@ -1869,7 +2701,18 @@ impl Interp {
         }
     }
     fn big_op(&mut self, op: Op, a: BigInt, b: BigInt, sp: Span) -> R<V> {
+        let (x, y) = (a.bits() / 64 + 1, b.bits() / 64 + 1);
+        self.charge(match op {
+            Op::Pow => {
+                let w = (x as f64) * b.to_f64().unwrap_or(1e18).max(0.0);
+                (w + w.powf(1.5) / 16.0) as u64
+            }
+            Op::Mul | Op::Div | Op::FloorDiv | Op::Mod => x.saturating_mul(y) / 64,
+            Op::Shl => b.to_u64().unwrap_or(0) / 64,
+            _ => 0,
+        })?;
         Ok(big(match op {
+            Op::MatMul => return self.bad_op(op, &V::Int(0), &V::Int(0), sp),
             Op::Add => a + b,
             Op::Sub => a - b,
             Op::Mul => a * b,
@@ -1883,7 +2726,7 @@ impl Interp {
             Op::BitOr => a | b,
             Op::BitXor => a ^ b,
             Op::Shl | Op::Shr => {
-                let Some(n) = b.to_usize().filter(|n| *n < 1 << 32) else {
+                let Some(n) = b.to_usize().filter(|n| *n < 1 << 31) else {
                     return self.err("OverflowError", "too many digits in integer", sp);
                 };
                 if op == Op::Shl {
@@ -1935,8 +2778,11 @@ impl Interp {
     fn percent(&mut self, f: &str, v: &V, sp: Span) -> R<V> {
         let args = match v {
             V::Tuple(t) => t.to_vec(),
+            V::Obj(o) if self.cs.v[o.class as usize].named_tuple => self.iter(v, sp)?,
             v => vec![v.clone()],
         };
+        let mapping = matches!(v, V::Dict(_));
+        let mut used = false;
         let mut it = args.into_iter();
         let mut o = String::new();
         let mut c = f.chars().peekable();
@@ -1952,9 +2798,20 @@ impl Interp {
             }
             let mut spec = String::new();
             let mut left = false;
+            let mut named = None;
+            if mapping && c.peek() == Some(&'(') {
+                c.next();
+                let k: String = c.by_ref().take_while(|c| *c != ')').collect();
+                named = Some(self.get_item(v, &s(k), sp)?);
+            }
             while let Some(k) = c.peek().copied() {
                 if k == '-' {
                     left = true;
+                } else if k == '*' {
+                    let Some(w) = it.next() else { return self.err("TypeError", "not enough arguments for format string", sp) };
+                    let w = self.int(&w, sp)?;
+                    left |= w < 0;
+                    spec.push_str(&w.abs().to_string());
                 } else if k.is_ascii_digit() || matches!(k, '.' | '+' | ' ' | '#') {
                     spec.push(k)
                 } else {
@@ -1963,14 +2820,23 @@ impl Interp {
                 c.next();
             }
             let t = c.next().unwrap_or('s');
-            let Some(a) = it.next() else { return self.err("TypeError", "not enough arguments for format string", sp) };
+            used |= named.is_some();
+            let Some(a) = named.or_else(|| it.next()) else { return self.err("TypeError", "not enough arguments for format string", sp) };
             let al = if left { "<" } else { ">" };
             let r = match t {
                 's' | 'r' => {
                     let t = if t == 'r' { self.repr(&a, sp)? } else { self.str(&a, sp)? };
                     self.format(&s(t), &format!("{al}{spec}"), sp)?
                 }
-                'd' | 'i' => {
+                'c' => {
+                    let a = if let V::Int(_) = a { self.builtin("chr", vec![a], vec![], sp)? } else { a };
+                    self.format(&a, &format!("{al}{spec}"), sp)?
+                }
+                'd' | 'i' | 'u' => {
+                    if !matches!(a, V::Int(_) | V::Big(_) | V::Bool(_) | V::Float(_)) {
+                        let t = self.type_name(&a);
+                        return self.err("TypeError", format!("%d format: a real number is required, not {t}"), sp);
+                    }
                     let a = self.builtin("int", vec![a], vec![], sp)?;
                     let z = if spec.starts_with('0') { "" } else { al };
                     self.format(&a, &format!("{z}{spec}d"), sp)?
@@ -1981,6 +2847,9 @@ impl Interp {
                 }
             };
             o.push_str(&r);
+        }
+        if !used && !mapping && it.next().is_some() {
+            return self.err("TypeError", "not all arguments converted during string formatting", sp);
         }
         Ok(s(o))
     }
@@ -2041,29 +2910,75 @@ impl Interp {
                 let (x, y) = (x.d.borrow(), y.d.borrow());
                 x.len() == y.len() && x.iter().all(|(k, _)| y.has(k))
             }
-            (V::Range(a, s, n), V::Range(b, t, m)) => n == m && (*n == 0 || (a == b && (*n == 1 || s == t))),
-            (V::Obj(x), _) => {
-                if self.cs.method(x.class, "__eq__").is_some() {
-                    let r = self.method(a, "__eq__", vec![b.clone()], vec![], sp)?;
-                    return self.truthy(&r, sp);
+            (V::Range(x), V::Range(y)) => {
+                let ((a, s, n), (b, t, m)) = (&**x, &**y);
+                n == m && (*n == 0 || (a == b && (*n == 1 || s == t)))
+            }
+            (V::Bytes(x), V::Bytes(y)) => *x.b.borrow() == *y.b.borrow(),
+            (V::View(..), _) | (_, V::View(..)) => {
+                if !matches!((a, b), (V::View(_, 0 | 2) | V::Set(_), V::View(_, 0 | 2) | V::Set(_))) {
+                    return Ok(false);
                 }
-                match b {
-                    V::Obj(y) if Rc::ptr_eq(x, y) => true,
-                    V::Obj(y) if x.class == y.class && self.cs.v[x.class as usize].dataclass => {
-                        let (p, q) = (tuple(x.f.borrow().clone()), tuple(y.f.borrow().clone()));
-                        return self.eq(&p, &q, sp);
+                let (x, y) = (self.builtin("set", vec![a.clone()], vec![], sp)?, self.builtin("set", vec![b.clone()], vec![], sp)?);
+                return self.eq(&x, &y, sp);
+            }
+            (V::Obj(_), _) | (_, V::Obj(_)) => {
+                let has = |me: &Self, v: &V| matches!(v, V::Obj(o) if me.cs.has(o.class, "__eq__"));
+                let first = matches!((a, b), (V::Obj(x), V::Obj(y)) if x.class != y.class && self.cs.is_sub(y.class, x.class)) && has(self, b);
+                for right in [first, !first] {
+                    let (me, other) = if right { (b, a) } else { (a, b) };
+                    if has(self, me) {
+                        let r = self.method(me, "__eq__", vec![other.clone()], vec![], sp)?;
+                        if !not_impl(&r) {
+                            return self.truthy(&r, sp);
+                        }
                     }
-                    V::Obj(y) if self.cs.method(y.class, "__eq__").is_some() && x.class != y.class => {
-                        let r = self.method(b, "__eq__", vec![a.clone()], vec![], sp)?;
-                        return self.truthy(&r, sp);
-                    }
-                    _ => false,
                 }
+                return self.plain_eq(a, b, sp);
             }
             _ => same(a, b),
         })
     }
 
+    /// Turn parsed JSON into values through the program's own functions.
+    fn hooked(&mut self, r: crate::json::Raw, h: &[Option<V>; 4], sp: Span) -> R<V> {
+        use crate::json::Raw;
+        Ok(match r {
+            Raw::V(v) => v,
+            Raw::Int(t) => match &h[2] {
+                Some(f) => return self.call(&f.clone(), vec![s(t)], vec![], sp),
+                None => crate::value::big(t.parse().unwrap()),
+            },
+            Raw::Float(t) => match &h[3] {
+                Some(f) => return self.call(&f.clone(), vec![s(t)], vec![], sp),
+                None => V::Float(t.parse().unwrap_or(f64::NAN)),
+            },
+            Raw::List(v) => {
+                let mut o = vec![];
+                for x in v {
+                    o.push(self.hooked(x, h, sp)?);
+                }
+                list(o)
+            }
+            Raw::Dict(v) => {
+                let mut o = vec![];
+                for (k, x) in v {
+                    o.push((s(k), self.hooked(x, h, sp)?));
+                }
+                if let Some(f) = &h[0] {
+                    let l = list(o.into_iter().map(|(k, v)| tuple(vec![k, v])).collect::<Vec<_>>());
+                    return self.call(&f.clone(), vec![l], vec![], sp);
+                }
+                let mut d = crate::value::Dict::default();
+                o.into_iter().for_each(|(k, v)| d.insert(k, v));
+                let d = crate::value::dict(d);
+                match &h[1] {
+                    Some(f) => return self.call(&f.clone(), vec![d], vec![], sp),
+                    None => d,
+                }
+            }
+        })
+    }
     /// Ordering for `<` and friends; `None` when NaN is involved.
     pub fn order(&mut self, a: &V, b: &V, op: &str, sp: Span) -> R<Option<Ordering>> {
         Ok(match (a, b) {
@@ -2078,11 +2993,16 @@ impl Interp {
             (V::Big(_) | V::Int(_), V::Big(_) | V::Int(_)) => Some(to_big(a).cmp(&to_big(b))),
             (V::Big(x), V::Float(y)) => big_to_f64(x).partial_cmp(y),
             (V::Float(x), V::Big(y)) => x.partial_cmp(&big_to_f64(y)),
+            (V::Bytes(x), V::Bytes(y)) => Some(x.b.borrow().cmp(&y.b.borrow())),
             (V::List(x), V::List(y)) => {
                 let (x, y): (Vec<V>, Vec<V>) = (x.v.borrow().iter().cloned().collect(), y.v.borrow().iter().cloned().collect());
                 return self.order_seq(&x, &y, op, sp);
             }
             (V::Tuple(x), V::Tuple(y)) => return self.order_seq(x, y, op, sp),
+            (V::View(..), _) | (_, V::View(..)) if !matches!(a, V::Obj(_)) && !matches!(b, V::Obj(_)) => {
+                let (x, y) = (self.builtin("set", vec![a.clone()], vec![], sp)?, self.builtin("set", vec![b.clone()], vec![], sp)?);
+                return self.order(&x, &y, op, sp);
+            }
             (V::Set(x), V::Set(y)) => {
                 let (x, y) = (x.d.borrow(), y.d.borrow());
                 let sub = x.iter().all(|(k, _)| y.has(k));
@@ -2094,54 +3014,94 @@ impl Interp {
                     _ => None,
                 }
             }
-            (V::Obj(x), V::Obj(y)) if self.cs.v[x.class as usize].ordered && x.class == y.class => {
-                let (p, q) = (x.f.borrow().clone(), y.f.borrow().clone());
-                return self.order_seq(&p, &q, op, sp);
+            (V::Dict(x), V::Dict(y)) if matches!((x.kind, y.kind), (DK::Counter, DK::Counter)) => {
+                let (x, y) = (x.d.borrow().clone(), y.d.borrow().clone());
+                let (mut sub, mut sup) = (true, true);
+                for k in x.keys().into_iter().chain(y.keys()) {
+                    let (p, q) = (x.get(&k).cloned().unwrap_or(V::Int(0)), y.get(&k).cloned().unwrap_or(V::Int(0)));
+                    match self.order(&p, &q, op, sp)? {
+                        Some(Ordering::Less) => sup = false,
+                        Some(Ordering::Greater) => sub = false,
+                        _ => {}
+                    }
+                }
+                match (sub, sup) {
+                    (true, true) => Some(Ordering::Equal),
+                    (true, _) => Some(Ordering::Less),
+                    (_, true) => Some(Ordering::Greater),
+                    _ => None,
+                }
             }
-            (V::Obj(x), _) => {
-                let c = x.class;
-                let ask = |me: &mut Self, m: &str, l: &V, r: &V| -> R<Option<bool>> {
-                    let has = matches!(l, V::Obj(o) if me.cs.method(o.class, m).is_some());
-                    if !has {
-                        return Ok(None);
-                    }
-                    let v = me.method(l, m, vec![r.clone()], vec![], sp)?;
-                    Ok(Some(me.truthy(&v, sp)?))
+            (V::Obj(_), _) | (_, V::Obj(_)) => {
+                let (m, r) = match op {
+                    "<" => ("__lt__", "__gt__"),
+                    ">" => ("__gt__", "__lt__"),
+                    "<=" => ("__le__", "__ge__"),
+                    _ => ("__ge__", "__le__"),
                 };
-                let _ = c;
-                match op {
-                    "<" | ">" => {
-                        let (d, r) = if op == "<" { ("__lt__", "__gt__") } else { ("__gt__", "__lt__") };
-                        let yes = if op == "<" { Ordering::Less } else { Ordering::Greater };
-                        if let Some(t) = ask(self, d, a, b)? {
-                            return Ok(Some(if t { yes } else { yes.reverse() }));
-                        }
-                        if let Some(t) = ask(self, r, b, a)? {
-                            return Ok(Some(if t { yes } else { yes.reverse() }));
+                let yes = match op {
+                    "<" => Ordering::Less,
+                    ">" => Ordering::Greater,
+                    _ => Ordering::Equal,
+                };
+                let no = match op {
+                    "<" | ">=" => Ordering::Less.reverse(),
+                    _ => Ordering::Less,
+                };
+                let no = match op {
+                    ">=" => Ordering::Less,
+                    "<=" => Ordering::Greater,
+                    _ => no,
+                };
+                for (l, m, x) in [(a, m, b), (b, r, a)] {
+                    if let Some(t) = self.ask(l, m, x, sp)? {
+                        return Ok(Some(if t { yes } else { no }));
+                    }
+                }
+                // `total_ordering`: one comparison and `==` give the others.
+                let total = matches!(a, V::Obj(o) if self.cs.v[o.class as usize].mro.iter().any(|k| {
+                    self.cs.v[*k as usize].decl.as_ref().is_some_and(|d| d.decorators.iter().any(|d| dec_name(d) == "total_ordering"))
+                }));
+                if total {
+                    for (m, less) in [("__lt__", true), ("__gt__", false), ("__le__", true), ("__ge__", false)] {
+                        if let Some(t) = self.ask(a, m, b, sp)? {
+                            let eq = self.eq(a, b, sp)?;
+                            if eq {
+                                return Ok(Some(Ordering::Equal));
+                            }
+                            return Ok(Some(if t == less { Ordering::Less } else { Ordering::Greater }));
                         }
                     }
-                    _ => {
-                        let (d, r) = if op == "<=" { ("__le__", "__ge__") } else { ("__ge__", "__le__") };
-                        let no = if op == "<=" { Ordering::Greater } else { Ordering::Less };
-                        if let Some(t) = ask(self, d, a, b)? {
-                            return Ok(Some(if t { Ordering::Equal } else { no }));
-                        }
-                        if let Some(t) = ask(self, r, b, a)? {
-                            return Ok(Some(if t { Ordering::Equal } else { no }));
-                        }
-                        // total_ordering
-                        if let Some(t) = ask(self, "__lt__", a, b)? {
-                            if t {
-                                return Ok(Some(Ordering::Less));
-                            }
-                            return Ok(Some(if self.eq(a, b, sp)? { Ordering::Equal } else { Ordering::Greater }));
-                        }
+                }
+                if let (V::Obj(x), V::Obj(y)) = (a, b) {
+                    let c = &self.cs.v[x.class as usize];
+                    if c.ordered && !c.named_tuple && x.class == y.class {
+                        let (p, q) = (self.compared_fields(x), self.compared_fields(y));
+                        return self.order(&p, &q, op, sp);
+                    }
+                }
+                let (x, y) = (self.inner(a), self.inner(b));
+                if x.is_some() || y.is_some() {
+                    let (x, y) = (x.unwrap_or(a.clone()), y.unwrap_or(b.clone()));
+                    if !matches!(x, V::Obj(_)) && !matches!(y, V::Obj(_)) {
+                        return self.order(&x, &y, op, sp);
                     }
                 }
                 return self.bad_cmp(a, b, op, sp);
             }
             _ => return self.bad_cmp(a, b, op, sp),
         })
+    }
+    /// `l.m(x)` as a yes or no, if `l` has an opinion.
+    fn ask(&mut self, l: &V, m: &str, x: &V, sp: Span) -> R<Option<bool>> {
+        if !matches!(l, V::Obj(o) if self.cs.has(o.class, m)) {
+            return Ok(None);
+        }
+        let v = self.method(l, m, vec![x.clone()], vec![], sp)?;
+        if not_impl(&v) {
+            return Ok(None);
+        }
+        self.truthy(&v, sp).map(Some)
     }
     fn bad_cmp<T>(&mut self, a: &V, b: &V, op: &str, sp: Span) -> R<T> {
         let (x, y) = (self.type_name(a), self.type_name(b));
@@ -2155,14 +3115,38 @@ impl Interp {
         }
         Ok(Some(x.len().cmp(&y.len())))
     }
-    fn cmp(&mut self, op: CmpOp, a: &V, b: &V, sp: Span) -> R<bool> {
+    #[inline]
+    pub(crate) fn cmp(&mut self, op: CmpOp, a: &V, b: &V, sp: Span) -> R<bool> {
+        macro_rules! quick {
+            ($x:expr, $y:expr) => {
+                match op {
+                    CmpOp::Eq => return Ok($x == $y),
+                    CmpOp::Ne => return Ok($x != $y),
+                    CmpOp::Lt => return Ok($x < $y),
+                    CmpOp::Le => return Ok($x <= $y),
+                    CmpOp::Gt => return Ok($x > $y),
+                    CmpOp::Ge => return Ok($x >= $y),
+                    _ => {}
+                }
+            };
+        }
+        match (a, b) {
+            (V::Int(x), V::Int(y)) => quick!(x, y),
+            (V::Float(x), V::Float(y)) => quick!(x, y),
+            _ => {}
+        }
+        self.cmp_any(op, a, b, sp)
+    }
+    fn cmp_any(&mut self, op: CmpOp, a: &V, b: &V, sp: Span) -> R<bool> {
         Ok(match op {
             CmpOp::Eq => self.eq(a, b, sp)?,
             CmpOp::Ne => {
                 if let V::Obj(o) = a {
                     if self.cs.method(o.class, "__ne__").is_some() {
                         let r = self.method(a, "__ne__", vec![b.clone()], vec![], sp)?;
-                        return self.truthy(&r, sp);
+                        if !not_impl(&r) {
+                            return self.truthy(&r, sp);
+                        }
                     }
                 }
                 !self.eq(a, b, sp)?
@@ -2183,7 +3167,7 @@ impl Interp {
             }
         })
     }
-    fn contains(&mut self, c: &V, x: &V, sp: Span) -> R<bool> {
+    pub(crate) fn contains(&mut self, c: &V, x: &V, sp: Span) -> R<bool> {
         Ok(match c {
             V::Str(t) => match x {
                 V::Str(x) => t.s.contains(&*x.s),
@@ -2202,8 +3186,9 @@ impl Interp {
                 let r = d.d.borrow().has(x);
                 r
             }
-            V::Range(s, st, n) => match x {
+            V::Range(r) => match x {
                 V::Int(i) => {
+                    let (s, st, n) = &**r;
                     let d = i - s;
                     d % st == 0 && (0..*n).contains(&(d / st))
                 }
@@ -2213,8 +3198,60 @@ impl Interp {
                 let r = self.method(c, "__contains__", vec![x.clone()], vec![], sp)?;
                 return self.truthy(&r, sp);
             }
+            V::Obj(o) if self.is_flag(o.class) => {
+                let (V::Int(p), Some(V::Int(q))) = (&o.f.borrow()[1], self.inner_value(x)) else { return Ok(false) };
+                p & q == q
+            }
+            V::Obj(o) if !self.cs.has(o.class, "__iter__") && self.inner(c).is_some() => {
+                let y = self.inner(c).unwrap();
+                return self.contains(&y, x, sp);
+            }
+            V::View(d, 0) => {
+                self.hashable(x, sp)?;
+                let r = d.d.borrow().has(x);
+                r
+            }
+            V::Fn(f) if matches!(**f, FnV::Class(_)) => {
+                let FnV::Class(k) = **f else { unreachable!() };
+                if !self.cs.v[k as usize].is_enum {
+                    return self.err("TypeError", "argument of type 'type' is not a container or iterable", sp);
+                }
+                for m in self.members(k) {
+                    let V::Obj(o) = &m else { continue };
+                    let y = o.f.borrow()[1].clone();
+                    if same(&m, x) || self.eq(&y, x, sp)? {
+                        return Ok(true);
+                    }
+                }
+                false
+            }
+            V::Bytes(b) => match x {
+                V::Int(i) => b.b.borrow().iter().any(|b| *b as i64 == *i),
+                V::Bytes(y) => find_bytes(&b.b.borrow(), &y.b.borrow()).is_some(),
+                _ => return self.err("TypeError", format!("a bytes-like object is required, not '{}'", self.type_name(x)), sp),
+            },
+            V::List(l) => {
+                let mut i = 0;
+                loop {
+                    let y = match l.v.borrow().get(i) {
+                        Some(y) => y.clone(),
+                        None => break,
+                    };
+                    i += 1;
+                    if same(&y, x) || self.eq(&y, x, sp)? {
+                        return Ok(true);
+                    }
+                }
+                self.charge(i as u64 / 8)?;
+                false
+            }
+            V::None | V::Int(_) | V::Float(_) | V::Bool(_) | V::Big(_) => {
+                let t = self.type_name(c);
+                return self.err("TypeError", format!("argument of type '{t}' is not a container or iterable"), sp);
+            }
             _ => {
-                for y in self.iter(c, sp)? {
+                let it = self.iterator(c, sp)?;
+                while let Some(y) = self.next(&it, sp)? {
                     if same(&y, x) || self.eq(&y, x, sp)? {
                         return Ok(true);
                     }
@@ -2224,87 +3261,7 @@ impl Interp {
         })
     }
 
-    /// Everything an iterable yields.
-    pub fn iter(&mut self, v: &V, sp: Span) -> R<Vec<V>> {
-        Ok(match v {
-            V::List(l) => l.v.borrow().iter().cloned().collect(),
-            V::Tuple(t) => t.to_vec(),
-            V::Str(t) => t.s.chars().map(|c| s(c.to_string())).collect(),
-            V::Dict(d) => d.d.borrow().keys(),
-            V::Set(d) => d.d.borrow().keys(),
-            V::Range(s, st, n) => {
-                self.steps += *n as u64;
-                if self.steps > self.max_steps {
-                    return Err(Stop::Budget);
-                }
-                (0..*n).map(|i| V::Int(s + i * st)).collect()
-            }
-            V::Iter(i) => i.borrow_mut().by_ref().collect(),
-            V::File(f) => {
-                let t = f.text.borrow();
-                let r = t[f.pos.get()..].split_inclusive('\n').map(s).collect();
-                f.pos.set(t.len());
-                r
-            }
-            V::Fn(f) => {
-                if let FnV::Class(c) = **f {
-                    if self.cs.v[c as usize].is_enum {
-                        return Ok(self.statics[c as usize].clone());
-                    }
-                }
-                return self.err("TypeError", "'type' object is not iterable", sp);
-            }
-            V::Obj(o) if self.cs.method(o.class, "__iter__").is_some() => {
-                let it = self.method(v, "__iter__", vec![], vec![], sp)?;
-                if let V::Obj(o2) = &it {
-                    if self.cs.method(o2.class, "__next__").is_some() {
-                        let mut out = vec![];
-                        loop {
-                            self.tries += 1;
-                            let r = self.method(&it, "__next__", vec![], vec![], sp);
-                            self.tries -= 1;
-                            match r {
-                                Ok(v) => out.push(v),
-                                Err(Stop::Exc(x)) if self.exc_text(&x.obj).0 == "StopIteration" => return Ok(out),
-                                Err(e) => return Err(e),
-                            }
-                        }
-                    }
-                }
-                return self.iter(&it, sp);
-            }
-            _ => {
-                let t = self.type_name(v);
-                return self.err("TypeError", format!("'{t}' object is not iterable"), sp);
-            }
-        })
-    }
 
-    fn is_instance(&mut self, v: &V, t: &V, sp: Span) -> R<bool> {
-        match t {
-            V::Tuple(ts) => {
-                for t in ts.iter() {
-                    if self.is_instance(v, t, sp)? {
-                        return Ok(true);
-                    }
-                }
-                Ok(false)
-            }
-            V::None => Ok(matches!(v, V::None)),
-            V::Fn(f) => Ok(match &**f {
-                FnV::Class(c) => matches!(v, V::Obj(o) if self.cs.is_sub(o.class, *c)),
-                FnV::Builtin(b) => match &**b {
-                    "int" => matches!(v, V::Int(_) | V::Big(_) | V::Bool(_)),
-                    "dict" => matches!(v, V::Dict(_)),
-                    "list" => matches!(v, V::List(l) if !l.deque),
-                    "object" => true,
-                    b => self.type_name(v) == b.rsplit('.').next().unwrap(),
-                },
-                _ => false,
-            }),
-            _ => self.err("TypeError", "isinstance() arg 2 must be a type, a tuple of types, or a union", sp),
-        }
-    }
 
     // -------------------------------------------------------- text of values
 
@@ -2318,27 +3275,35 @@ impl Interp {
                         _ => self.err("TypeError", "__str__ returned non-string", sp),
                     };
                 }
-                if self.cs.v[o.class as usize].is_exc {
+                let c = &self.cs.v[o.class as usize];
+                if c.is_exc {
                     return self.exc_str(v, sp);
                 }
-                if self.cs.v[o.class as usize].is_enum {
-                    let n = self.attr(v, "name", sp)?;
-                    let n = self.str(&n, sp)?;
-                    return Ok(format!("{}.{n}", self.cs.v[o.class as usize].name));
+                if c.is_enum {
+                    return self.enum_str(v, sp);
+                }
+                if matches!(c.mixin, Some("str" | "int" | "float")) && !self.cs.has(o.class, "__repr__") {
+                    let x = self.inner(v).unwrap_or(V::None);
+                    return self.str(&x, sp);
                 }
                 self.repr(v, sp)
             }
             _ => self.repr(v, sp),
         }
     }
-    fn exc_str(&mut self, v: &V, sp: Span) -> R<String> {
+    pub(crate) fn exc_str(&mut self, v: &V, sp: Span) -> R<String> {
         let V::Obj(o) = v else { return Ok(String::new()) };
-        let a = o.f.borrow()[0].clone();
+        let a = o.f.borrow()[self.cs.field(o.class, "args").unwrap_or(0)].clone();
         let V::Tuple(a) = a else { return Ok(String::new()) };
         match a.len() {
             0 => Ok(String::new()),
             1 if self.cs.is_sub(o.class, self.cs.exc("KeyError")) => self.repr(&a[0], sp),
             1 => self.str(&a[0], sp),
+            2 | 3 if self.cs.is_sub(o.class, self.cs.exc("OSError")) => {
+                let (n, m) = (self.str(&a[0], sp)?, self.str(&a[1], sp)?);
+                let f = if a.len() == 3 { format!(": {}", self.repr(&a[2], sp)?) } else { String::new() };
+                Ok(format!("[Errno {n}] {m}{f}"))
+            }
             _ => self.repr(&V::Tuple(a), sp),
         }
     }
@@ -2358,7 +3323,24 @@ impl Interp {
             self.depth -= 1;
             return self.err("RecursionError", "maximum recursion depth exceeded while getting the repr of an object", sp);
         }
+        let at = match v {
+            V::List(l) => Rc::as_ptr(l) as *const u8,
+            V::Dict(l) => Rc::as_ptr(l) as *const u8,
+            V::Obj(l) => Rc::as_ptr(l) as *const u8,
+            _ => std::ptr::null(),
+        };
+        if !at.is_null() && self.printing.contains(&at) {
+            self.depth -= 1;
+            return Ok(match v {
+                V::List(_) => "[...]",
+                V::Dict(_) => "{...}",
+                _ => "...",
+            }
+            .into());
+        }
+        self.printing.push(at);
         let r = self.repr0(v, sp);
+        self.printing.pop();
         self.depth -= 1;
         r
     }
@@ -2416,13 +3398,16 @@ impl Interp {
                     DK::Plain => format!("{{{b}}}"),
                     DK::Counter if es.is_empty() => "Counter()".into(),
                     DK::Counter => format!("Counter({{{b}}})"),
+                    DK::Ordered if es.is_empty() => "OrderedDict()".into(),
+                    DK::Ordered => format!("OrderedDict({{{b}}})"),
                     DK::Default => {
                         let f = self.repr(&d.factory.clone(), sp)?;
                         format!("defaultdict({f}, {{{b}}})")
                     }
                 }
             }
-            V::Range(s, st, n) => {
+            V::Range(r) => {
+                let (s, st, n) = &**r;
                 let e = s + st * n;
                 if *st == 1 {
                     format!("range({s}, {e})")
@@ -2431,43 +3416,90 @@ impl Interp {
                 }
             }
             V::Obj(o) => {
-                let cs = self.cs.clone();
-                let c = &cs.v[o.class as usize];
-                if cs.method(o.class, "__repr__").is_some() {
+                if self.cs.has(o.class, "__repr__") {
                     return match self.method(v, "__repr__", vec![], vec![], sp)? {
                         V::Str(s) => Ok(s.s.to_string()),
-                        _ => self.err("TypeError", "__repr__ returned non-string", sp),
+                        r => {
+                            let t = self.type_name(&r);
+                            self.err("TypeError", format!("__repr__ returned non-string (type {t})"), sp)
+                        }
                     };
                 }
-                if c.is_exc {
-                    let a = o.f.borrow()[0].clone();
-                    let V::Tuple(a) = a else { return Ok(format!("{}()", c.name)) };
-                    let b = self.join(a.iter().cloned(), sp)?;
-                    return Ok(format!("{}({b})", c.name));
-                }
-                if c.is_enum {
-                    let (n, x) = (o.f.borrow()[0].clone(), o.f.borrow()[1].clone());
-                    return Ok(format!("<{}.{}: {}>", c.name, self.str(&n, sp)?, self.repr(&x, sp)?));
-                }
-                if c.dataclass {
-                    let mut b = vec![];
-                    for f in &c.init_fields {
-                        let x = o.f.borrow()[cs.field(o.class, &f.name).unwrap()].clone();
-                        b.push(format!("{}={}", f.name, self.repr(&x, sp)?));
-                    }
-                    return Ok(format!("{}({})", c.name, b.join(", ")));
-                }
-                format!("<{} object>", c.name)
+                self.plain_repr(v, sp)?
             }
-            V::Fn(f) => match &**f {
-                FnV::Class(c) if *c < self.cs.exc0 => format!("<class '__main__.{}'>", self.cs.v[*c as usize].name),
-                FnV::Class(c) => format!("<class '{}'>", self.cs.v[*c as usize].name),
-                FnV::Builtin(b) => format!("<class '{b}'>"),
-                FnV::User { f, .. } => format!("<function {}>", f.name),
-                _ => "<function>".into(),
-            },
-            V::Iter(_) => "<generator object>".into(),
-            V::File(_) => "<file>".into(),
+            V::Fn(f) => {
+                let at = Rc::as_ptr(f) as *const u8 as usize;
+                match &**f {
+                    FnV::Class(c) => {
+                        let k = &self.cs.v[*c as usize];
+                        let lib = k.decl.as_ref().filter(|d| d.span.s >= self.m.user_len);
+                        match (lib, &k.decl) {
+                            (Some(d), _) => format!("<class '{}'>", d.name.trim_start_matches('_').replacen("__", ".", 1)),
+                            (_, Some(_)) if k.is_enum => format!("<enum '{}'>", k.name),
+                            (_, Some(_)) => format!("<class '__main__.{}'>", k.qual),
+                            _ => format!("<class '{}'>", k.name),
+                        }
+                    }
+                    FnV::Builtin(b) if matches!(&**b, "NotImplemented" | "Ellipsis") => b.to_string(),
+                    FnV::Builtin(b) if self.is_type(b) || prelude::TYPE_NAMES.contains(&&**b) => format!("<class '{b}'>"),
+                    FnV::Builtin(b) => format!("<built-in function {}>", b.rsplit('.').next().unwrap()),
+                    FnV::User { f, bound: Some(b), .. } => {
+                        let b = b.clone();
+                        format!("<bound method {} of {}>", self.qual(f), self.repr(&b, sp)?)
+                    }
+                    FnV::User { f, .. } => format!("<function {} at {at:#x}>", self.qual(f)),
+                    FnV::Memo(..) => format!("<functools._lru_cache_wrapper object at {at:#x}>"),
+                    FnV::Object => format!("<object object at {at:#x}>"),
+                    FnV::Union(v) => {
+                        let mut o = vec![];
+                        for x in v {
+                            let r = self.repr(x, sp)?;
+                            o.push(r.trim_start_matches("<class '").trim_end_matches("'>").trim_start_matches("__main__.").to_string());
+                        }
+                        o.join(" | ")
+                    }
+                    FnV::Re(_) | FnV::Match(_) => self.re_repr(f, sp)?,
+                    FnV::Bag(n, k) => {
+                        let mut o = vec![];
+                        for (n, x) in k {
+                            o.push(format!("{n}={}", self.repr(x, sp)?));
+                        }
+                        format!("{n}({})", o.join(", "))
+                    }
+                    FnV::Method(r, n) => format!("<built-in method {n} of {} object at {at:#x}>", self.type_name(r)),
+                    FnV::Partial(g, a, k) => {
+                        let mut o = vec![self.repr(g, sp)?];
+                        for x in a {
+                            o.push(self.repr(x, sp)?);
+                        }
+                        for (n, x) in k {
+                            o.push(format!("{n}={}", self.repr(x, sp)?));
+                        }
+                        format!("functools.partial({})", o.join(", "))
+                    }
+                    _ => format!("<{} object at {at:#x}>", self.type_name(v)),
+                }
+            }
+            V::Iter(i) => {
+                let at = Rc::as_ptr(i) as *const u8 as usize;
+                let n = match &*i.k.borrow() {
+                    It::Gen(g) => format!("generator object {}", self.qual(&g.fr.f)),
+                    It::Comp(_) => "generator object <genexpr>".into(),
+                    _ => format!("{} object", i.name),
+                };
+                format!("<{n} at {at:#x}>")
+            }
+            V::File(f) => format!("<{} name='{}' mode='{}' encoding='UTF-8'>", self.type_name(v), f.path, f.mode as char),
+            V::Bytes(b) => {
+                let r = bytes_repr(&b.b.borrow());
+                if b.array { format!("bytearray({r})") } else { r }
+            }
+            V::View(d, k) => {
+                let v = self.iter(v, sp)?;
+                let _ = d;
+                format!("{}([{}])", crate::iters::VIEWS[*k as usize].0, self.join(v.into_iter(), sp)?)
+            }
+            V::Slice(p) => format!("slice({}, {}, {})", self.repr(&p[0], sp)?, self.repr(&p[1], sp)?, self.repr(&p[2], sp)?),
             V::Cell(c) => {
                 let v = c.borrow().clone();
                 self.repr(&v, sp)?
@@ -2540,9 +3572,32 @@ impl Interp {
         }
     }
 
-    fn dict_update(&mut self, d: &Rc<DictO>, v: &V, sp: Span) -> R<()> {
+    /// Key and value pairs of any mapping.
+    pub fn pairs(&mut self, v: &V, sp: Span) -> R<Vec<(V, V)>> {
+        match v {
+            V::Dict(o) => Ok(o.d.borrow().iter().cloned().collect()),
+            V::Obj(o) => {
+                if self.cs.has(o.class, "keys") {
+                    let k = self.method(v, "keys", vec![], vec![], sp)?;
+                    let mut out = vec![];
+                    for k in self.iter(&k, sp)? {
+                        let x = self.get_item(v, &k, sp)?;
+                        out.push((k, x));
+                    }
+                    return Ok(out);
+                }
+                match self.inner(v) {
+                    Some(x @ V::Dict(_)) => self.pairs(&x, sp),
+                    _ => self.err("TypeError", format!("'{}' object is not a mapping", self.type_name(v)), sp),
+                }
+            }
+            _ => self.err("TypeError", format!("'{}' object is not a mapping", self.type_name(v)), sp),
+        }
+    }
+    pub(crate) fn dict_update(&mut self, d: &Rc<DictO>, v: &V, sp: Span) -> R<()> {
         let es: Vec<(V, V)> = match v {
             V::Dict(o) => o.d.borrow().iter().cloned().collect(),
+            V::Obj(o) if self.cs.has(o.class, "keys") || matches!(self.inner(v), Some(V::Dict(_))) => self.pairs(v, sp)?,
             _ => {
                 let mut es = vec![];
                 for p in self.iter(v, sp)? {
@@ -2560,7 +3615,7 @@ impl Interp {
         es.into_iter().for_each(|(k, v)| b.insert(k, v));
         Ok(())
     }
-    fn count_into(&mut self, d: &Rc<DictO>, v: &V, sign: i64, sp: Span) -> R<()> {
+    pub(crate) fn count_into(&mut self, d: &Rc<DictO>, v: &V, sign: i64, sp: Span) -> R<()> {
         let add: Vec<(V, V)> = match v {
             V::Dict(o) => o.d.borrow().iter().cloned().collect(),
             _ => self.iter(v, sp)?.into_iter().map(|x| (x, V::Int(1))).collect(),
@@ -2574,23 +3629,43 @@ impl Interp {
         Ok(())
     }
 
-    fn num(&mut self, v: &V, sp: Span) -> R<f64> {
+    pub(crate) fn num(&mut self, v: &V, sp: Span) -> R<f64> {
         Ok(match v {
             V::Float(f) => *f,
             V::Int(i) => *i as f64,
             V::Bool(b) => *b as i64 as f64,
             V::Big(b) => big_to_f64(b),
+            V::Obj(o) if self.cs.has(o.class, "__float__") => {
+                let r = self.method(v, "__float__", vec![], vec![], sp)?;
+                return self.num(&r, sp);
+            }
+            V::Obj(o) if self.cs.has(o.class, "__index__") => {
+                let r = self.method(v, "__index__", vec![], vec![], sp)?;
+                return self.num(&r, sp);
+            }
+            V::Obj(_) if self.inner(v).is_some() => {
+                let x = self.inner(v).unwrap();
+                return self.num(&x, sp);
+            }
             _ => {
                 let t = self.type_name(v);
                 return self.err("TypeError", format!("must be real number, not {t}"), sp);
             }
         })
     }
-    fn int(&mut self, v: &V, sp: Span) -> R<i64> {
+    pub(crate) fn int(&mut self, v: &V, sp: Span) -> R<i64> {
         match v {
             V::Int(i) => Ok(*i),
             V::Bool(b) => Ok(*b as i64),
-            V::Big(_) => self.err("OverflowError", "integer is too large here", sp),
+            V::Big(_) => self.err("OverflowError", "Python int too large to convert to C ssize_t", sp),
+            V::Obj(o) if self.cs.has(o.class, "__index__") => {
+                let r = self.method(v, "__index__", vec![], vec![], sp)?;
+                self.int(&r, sp)
+            }
+            V::Obj(_) if self.inner(v).is_some() => {
+                let x = self.inner(v).unwrap();
+                self.int(&x, sp)
+            }
             _ => {
                 let t = self.type_name(v);
                 self.err("TypeError", format!("'{t}' object cannot be interpreted as an integer"), sp)
@@ -2617,9 +3692,22 @@ impl Interp {
                     V::Tuple(t) => t.len(),
                     V::Dict(d) => d.d.borrow().len(),
                     V::Set(d) => d.d.borrow().len(),
-                    V::Range(_, _, n) => *n as usize,
-                    v @ V::Obj(_) => return self.method(v, "__len__", vec![], vec![], sp),
-                    V::Fn(f) if matches!(**f, FnV::Class(_)) => self.iter(&a[0].clone(), sp)?.len(),
+                    V::Range(r) => r.2 as usize,
+                    V::Bytes(b) => b.b.borrow().len(),
+                    V::View(d, _) => d.d.borrow().len(),
+                    v @ V::Obj(o) if self.cs.has(o.class, "__len__") => {
+                        let r = self.method(v, "__len__", vec![], vec![], sp)?;
+                        let n = self.int(&r, sp)?;
+                        if n < 0 {
+                            return self.err("ValueError", "__len__() should return >= 0", sp);
+                        }
+                        n as usize
+                    }
+                    v @ V::Obj(_) if self.inner(v).is_some() => {
+                        let x = self.inner(v).unwrap();
+                        return self.builtin("len", vec![x], vec![], sp);
+                    }
+                    V::Fn(f) if matches!(**f, FnV::Class(c) if self.cs.v[c as usize].is_enum) => self.iter(&a[0].clone(), sp)?.len(),
                     v => {
                         let t = self.type_name(v);
                         return self.err("TypeError", format!("object of type '{t}' has no len()"), sp);
@@ -2648,7 +3736,7 @@ impl Interp {
                 } else {
                     0
                 };
-                V::Range(s, st, n)
+                range(s, st, n)
             }
             "print" => {
                 let sep = match kwarg("sep") {
@@ -2667,16 +3755,28 @@ impl Interp {
                     o.push_str(&self.str(x, sp)?);
                 }
                 o.push_str(&end);
+                match kwarg("file") {
+                    None | Some(V::None) if self.redirect[0].is_none() => {}
+                    f => {
+                        let f = f.filter(|f| !matches!(f, V::None)).or(self.redirect[0].clone()).unwrap();
+                        self.method(&f, "write", vec![s(o)], vec![], sp)?;
+                        return Ok(V::None);
+                    }
+                }
                 if !host::with(|h| h.print(&o)) {
-                    return Err(Stop::Budget);
+                    return Err(spent());
                 }
                 V::None
             }
             "min" | "max" => {
-                let xs = if argc == 1 { self.iter(&a[0].clone(), sp)? } else { a };
+                if argc == 0 {
+                    return self.err("TypeError", format!("{b} expected at least 1 argument, got 0"), sp);
+                }
+                let xs = if argc == 1 { a.remove(0) } else { list(a) };
+                let xs = self.iterator(&xs, sp)?;
                 let key = kwarg("key").filter(|k| !matches!(k, V::None));
                 let mut best: Option<(V, V)> = None;
-                for x in xs {
+                while let Some(x) = self.next(&xs, sp)? {
                     let k = match &key {
                         Some(f) => self.call(f, vec![x.clone()], vec![], sp)?,
                         None => x.clone(),
@@ -2701,11 +3801,15 @@ impl Interp {
             }
             "sum" => {
                 let mut acc = a.get(1).cloned().or(kwarg("start")).unwrap_or(V::Int(0));
-                let xs = self.iter(&arg!(0), sp)?;
+                if let V::Str(_) = acc {
+                    return self.err("TypeError", "sum() can't sum strings [use ''.join(seq) instead]", sp);
+                }
+                let xs = self.iterator(&arg!(0), sp)?;
                 // CPython sums floats with compensation.
                 let mut c = 0.0;
-                for x in xs {
+                while let Some(x) = self.next(&xs, sp)? {
                     match (&acc, &x) {
+                        (V::Int(s), V::Int(y)) if s.checked_add(*y).is_some() => acc = V::Int(s + y),
                         (V::Float(s), V::Float(_) | V::Int(_) | V::Bool(_)) => {
                             let x = self.num(&x, sp)?;
                             let (s, t) = (*s, *s + x);
@@ -2725,7 +3829,16 @@ impl Interp {
                 V::Float(f) => V::Float(f.abs()),
                 V::Big(b) => big(b.abs()),
                 V::Bool(b) => V::Int(b as i64),
-                v @ V::Obj(_) => return self.method(&v, "__abs__", vec![], vec![], sp),
+                v @ V::Obj(_) => {
+                    if let (Some(x), false) = (self.inner(&v), matches!(&v, V::Obj(o) if self.cs.has(o.class, "__abs__"))) {
+                        return self.builtin("abs", vec![x], vec![], sp);
+                    }
+                    if matches!(&v, V::Obj(o) if !self.cs.has(o.class, "__abs__")) {
+                        let t = self.type_name(&v);
+                        return self.err("TypeError", format!("bad operand type for abs(): '{t}'"), sp);
+                    }
+                    return self.method(&v, "__abs__", vec![], vec![], sp);
+                }
                 v => {
                     let t = self.type_name(&v);
                     return self.err("TypeError", format!("bad operand type for abs(): '{t}'"), sp);
@@ -2756,11 +3869,23 @@ impl Interp {
                             Some(b) => big(b),
                             None => {
                                 let r = str_repr(&t.s);
-                                return self.err("ValueError", format!("invalid literal for int() with base {base}: {r}"), sp);
+                                return self.err("ValueError", format!("invalid literal for int() with base {base}: {}", r.chars().take(200).collect::<String>()), sp);
                             }
                         }
                     }
-                    v @ V::Obj(_) => return self.method(&v, "__int__", vec![], vec![], sp),
+                    V::Bytes(t) => {
+                        let t = s(String::from_utf8_lossy(&t.b.borrow()).into_owned());
+                        a[0] = t;
+                        return self.builtin("int", a, kw, sp);
+                    }
+                    V::Obj(o) if ["__int__", "__index__", "__trunc__"].iter().any(|m| self.cs.has(o.class, m)) => {
+                        let m = ["__int__", "__index__", "__trunc__"].into_iter().find(|m| self.cs.has(o.class, m)).unwrap();
+                        return self.method(&V::Obj(o), m, vec![], vec![], sp);
+                    }
+                    v @ V::Obj(_) if self.inner(&v).is_some() => {
+                        a[0] = self.inner(&v).unwrap();
+                        return self.builtin("int", a, kw, sp);
+                    }
                     v => {
                         let t = self.type_name(&v);
                         let m = format!("int() argument must be a string, a bytes-like object or a real number, not '{t}'");
@@ -2780,13 +3905,24 @@ impl Interp {
                             return self.err("ValueError", format!("could not convert string to float: {r}"), sp);
                         }
                     },
-                    v @ V::Obj(_) => return self.method(&v, "__float__", vec![], vec![], sp),
+                    v @ (V::None | V::List(_) | V::Dict(_) | V::Tuple(_) | V::Set(_)) => {
+                        let t = self.type_name(&v);
+                        return self.err("TypeError", format!("float() argument must be a string or a real number, not '{t}'"), sp);
+                    }
+                    v if matches!(self.inner(&v), Some(V::Str(_))) => {
+                        a[0] = self.inner(&v).unwrap();
+                        return self.builtin("float", a, kw, sp);
+                    }
                     v => V::Float(self.num(&v, sp)?),
                 }
             }
             "str" => {
                 if argc == 0 {
                     return Ok(s(""));
+                }
+                if let (V::Bytes(_), true) = (&a[0], argc > 1 || !kw.is_empty()) {
+                    let b = a.remove(0);
+                    return self.method(&b, "decode", a, kw, sp);
                 }
                 s(self.str(&arg!(0), sp)?)
             }
@@ -2799,22 +3935,27 @@ impl Interp {
             }
             "list" => list(if argc == 0 { vec![] } else { self.iter(&arg!(0), sp)? }),
             "tuple" => tuple(if argc == 0 { vec![] } else { self.iter(&arg!(0), sp)? }),
-            "iter" => V::Iter(Rc::new(RefCell::new(self.iter(&arg!(0), sp)?.into_iter()))),
-            "next" => match &arg!(0) {
-                V::Iter(i) => {
-                    let n = i.borrow_mut().next();
-                    match (n, a.get(1)) {
-                        (Some(v), _) => v,
-                        (None, Some(d)) => d.clone(),
-                        _ => return self.err("StopIteration", "", sp),
+            "iter" if argc == 2 => iter_of(It::Until(arg!(0), arg!(1)), "callable_iterator"),
+            "iter" => self.iterator(&arg!(0), sp)?,
+            "next" => {
+                let it = arg!(0);
+                if argc == 1 {
+                    // Let an object's own StopIteration through, message and all.
+                    if matches!(&it, V::Obj(o) if self.cs.has(o.class, "__next__")) {
+                        return self.method(&it, "__next__", vec![], vec![], sp);
                     }
                 }
-                v @ V::Obj(_) => return self.method(v, "__next__", vec![], vec![], sp),
-                v => {
-                    let t = self.type_name(v);
-                    return self.err("TypeError", format!("'{t}' object is not an iterator"), sp);
+                match (self.next(&it, sp)?, a.get(1)) {
+                    (Some(v), _) => v,
+                    (None, Some(d)) => d.clone(),
+                    _ => {
+                        let r = if let V::Iter(o) = &it { std::mem::replace(&mut *o.ret.borrow_mut(), V::None) } else { V::None };
+                        let class = self.cs.exc("StopIteration");
+                        let o = obj(class, vec![tuple(if let V::None = r { vec![] } else { vec![r] })]);
+                        return Err(self.raise(o, sp, false));
+                    }
                 }
-            },
+            }
             "set" | "frozenset" => {
                 let mut d = value_dict();
                 if argc > 0 {
@@ -2826,7 +3967,11 @@ impl Interp {
                 V::Set(Rc::new(SetO { d: RefCell::new(d), frozen: b == "frozenset" }))
             }
             "dict" | "collections.OrderedDict" | "collections.Counter" => {
-                let kind = if b == "collections.Counter" { DK::Counter } else { DK::Plain };
+                let kind = match b {
+                    "collections.Counter" => DK::Counter,
+                    "collections.OrderedDict" => DK::Ordered,
+                    _ => DK::Plain,
+                };
                 let d = Rc::new(DictO { d: RefCell::default(), kind, factory: V::None });
                 if argc > 0 {
                     if kind == DK::Counter {
@@ -2845,6 +3990,9 @@ impl Interp {
                 let d = Rc::new(DictO { d: RefCell::default(), kind: DK::Default, factory: f });
                 if argc > 1 {
                     self.dict_update(&d, &a[1].clone(), sp)?;
+                }
+                for (k, v) in kw {
+                    d.d.borrow_mut().insert(s(&*k), v);
                 }
                 V::Dict(d)
             }
@@ -2871,55 +4019,61 @@ impl Interp {
                 list(self.sort(v, kwarg("key"), rev, sp)?)
             }
             "reversed" => {
-                let mut v = self.iter(&arg!(0), sp)?;
-                v.reverse();
-                V::Iter(Rc::new(RefCell::new(v.into_iter())))
-            }
-            "enumerate" => {
-                let st = match a.get(1).cloned().or(kwarg("start")) {
-                    Some(v) => self.int(&v, sp)?,
-                    None => 0,
-                };
-                let v = self.iter(&arg!(0), sp)?;
-                let v: Vec<V> = v.into_iter().enumerate().map(|(i, x)| tuple(vec![V::Int(i as i64 + st), x])).collect();
-                V::Iter(Rc::new(RefCell::new(v.into_iter())))
-            }
-            "zip" => {
-                let mut cols = vec![];
-                for x in &a {
-                    cols.push(self.iter(x, sp)?);
-                }
-                let n = cols.iter().map(|c| c.len()).min().unwrap_or(0);
-                if let Some(V::Bool(true)) = kwarg("strict") {
-                    if cols.iter().any(|c| c.len() != n) {
-                        return self.err("ValueError", "zip() arguments have different lengths", sp);
+                let x = arg!(0);
+                if let V::Obj(o) = &x {
+                    if self.cs.has(o.class, "__reversed__") {
+                        let r = self.method(&x, "__reversed__", vec![], vec![], sp)?;
+                        return self.iterator(&r, sp);
+                    }
+                    if self.cs.has(o.class, "__len__") && self.cs.has(o.class, "__getitem__") {
+                        let n = self.builtin("len", vec![x.clone()], vec![], sp)?;
+                        let n = self.int(&n, sp)?;
+                        let f = V::Fn(Rc::new(FnV::Method(x.clone(), "__getitem__".into())));
+                        return Ok(iter_of(It::Map(f, vec![iter_of(It::Range(n - 1, -1, n), "range_iterator")]), "reversed"));
                     }
                 }
-                let v: Vec<V> = (0..n).map(|i| tuple(cols.iter().map(|c| c[i].clone()).collect())).collect();
-                V::Iter(Rc::new(RefCell::new(v.into_iter())))
+                if matches!(x, V::Set(_) | V::Iter(_) | V::Int(_) | V::None | V::Float(_)) {
+                    let t = self.type_name(&x);
+                    return self.err("TypeError", format!("'{t}' object is not reversible"), sp);
+                }
+                let mut v = self.iter(&x, sp)?;
+                v.reverse();
+                iter_of(It::Vec(v.into_iter()), if let V::List(_) = x { "list_reverseiterator" } else { "reversed" })
+            }
+            "enumerate" => {
+                let st = a.get(1).cloned().or(kwarg("start")).unwrap_or(V::Int(0));
+                iter_of(It::Enum(self.iterator(&arg!(0), sp)?, st), "enumerate")
+            }
+            "zip" => {
+                let mut its = vec![];
+                for (i, x) in a.iter().enumerate() {
+                    if matches!(x, V::None | V::Int(_) | V::Float(_) | V::Bool(_)) {
+                        let t = self.type_name(x);
+                        let _ = i;
+                        return self.err("TypeError", format!("'{t}' object is not iterable"), sp);
+                    }
+                    its.push(self.iterator(x, sp)?);
+                }
+                let strict = match kwarg("strict") {
+                    Some(v) => self.truthy(&v, sp)?,
+                    None => false,
+                };
+                iter_of(It::Zip(its, strict), "zip")
             }
             "map" | "filter" => {
                 let f = arg!(0);
-                let mut cols = vec![];
+                let mut its = vec![];
                 for x in &a[1..] {
-                    cols.push(self.iter(x, sp)?);
+                    its.push(self.iterator(x, sp)?);
                 }
-                let n = cols.iter().map(|c| c.len()).min().unwrap_or(0);
-                let mut out = vec![];
-                for i in 0..n {
-                    let args: Vec<V> = cols.iter().map(|c| c[i].clone()).collect();
-                    let x = args[0].clone();
-                    let r = if let V::None = f { x.clone() } else { self.call(&f, args, vec![], sp)? };
-                    if b == "map" {
-                        out.push(r)
-                    } else if self.truthy(&r, sp)? {
-                        out.push(x)
-                    }
+                if its.is_empty() {
+                    return self.err("TypeError", format!("{b}() must have at least two arguments."), sp);
                 }
-                V::Iter(Rc::new(RefCell::new(out.into_iter())))
+                if b == "map" { iter_of(It::Map(f, its), "map") } else { iter_of(It::Filter(f, its.remove(0)), "filter") }
             }
             "any" | "all" => {
-                for x in self.iter(&arg!(0), sp)? {
+                let it = self.iterator(&arg!(0), sp)?;
+                while let Some(x) = self.next(&it, sp)? {
                     if self.truthy(&x, sp)? == (b == "any") {
                         return Ok(V::Bool(b == "any"));
                     }
@@ -2942,11 +4096,46 @@ impl Interp {
                     (V::Float(f), Some(n)) => V::Float(round_n(f, n)),
                     (V::Int(i), Some(n)) => V::Int(round_int(i, n).unwrap_or(0)),
                     (V::Bool(b), _) => V::Int(b as i64),
-                    (v, _) => v,
+                    (v @ V::Obj(_), n) => {
+                        if matches!(&v, V::Obj(o) if self.cs.has(o.class, "__round__")) {
+                            return self.method(&v, "__round__", n.map(V::Int).into_iter().collect(), vec![], sp);
+                        }
+                        match self.inner(&v) {
+                            Some(x) => {
+                                a[0] = x;
+                                return self.builtin("round", a, kw, sp);
+                            }
+                            None => {
+                                let t = self.type_name(&v);
+                                return self.err("TypeError", format!("type {t} doesn't define __round__ method"), sp);
+                            }
+                        }
+                    }
+                    (v @ (V::Int(_) | V::Big(_)), None) => v,
+                    (V::Big(b), Some(n)) if n < 0 => {
+                        let p = BigInt::from(10).pow((-n) as u64);
+                        let (q, r) = b.div_mod_floor(&p);
+                        let up = match (&r * 2i32).cmp(&p) {
+                            Ordering::Greater => true,
+                            Ordering::Equal => q.is_odd(),
+                            _ => false,
+                        };
+                        big((q + up as i32) * p)
+                    }
+                    (v @ V::Big(_), _) => v,
+                    (v, _) => {
+                        let t = self.type_name(&v);
+                        return self.err("TypeError", format!("type {t} doesn't define __round__ method"), sp);
+                    }
                 }
             }
             "divmod" => {
                 let (x, y) = (arg!(0), arg!(1));
+                for (me, m, o) in [(&x, "__divmod__", &y), (&y, "__rdivmod__", &x)] {
+                    if matches!(me, V::Obj(k) if self.cs.has(k.class, m)) {
+                        return self.method(me, m, vec![o.clone()], vec![], sp);
+                    }
+                }
                 tuple(vec![self.bin(Op::FloorDiv, &x, &y, sp)?, self.bin(Op::Mod, &x, &y, sp)?])
             }
             "pow" if argc == 3 => {
@@ -2966,6 +4155,7 @@ impl Interp {
             }
             "pow" => return self.bin(Op::Pow, &arg!(0), &arg!(1), sp),
             "ord" => match arg!(0) {
+                V::Bytes(b) if b.b.borrow().len() == 1 => V::Int(b.b.borrow()[0] as i64),
                 V::Str(t) if t.len() == 1 => V::Int(t.s.chars().next().unwrap() as i64),
                 V::Str(t) => {
                     let n = t.len();
@@ -2987,22 +4177,28 @@ impl Interp {
                 let (v, t) = (arg!(0), arg!(1));
                 V::Bool(self.is_instance(&v, &t, sp)?)
             }
-            "type" => match arg!(0) {
-                V::Obj(o) => self.classes[o.class as usize].clone(),
-                V::None => V::Fn(Rc::new(FnV::Builtin("NoneType".into()))),
-                v => V::Fn(Rc::new(FnV::Builtin(self.type_name(&v).into()))),
-            },
+            "type" if argc == 1 => self.class_of(&a[0]),
+            "type" => return self.err("TypeError", "type() with three arguments is not supported; write a class statement", sp),
             "hash" => {
                 self.hashable(&arg!(0), sp)?;
                 V::Int(hash_i64(&a[0]))
             }
+            "object" => V::Fn(Rc::new(FnV::Object)),
             "id" => V::Int(match &a[0] {
+                V::Fn(l) => Rc::as_ptr(l) as *const u8 as i64,
+                V::Str(l) => Rc::as_ptr(l) as *const u8 as i64,
+                V::Tuple(l) => Rc::as_ptr(l) as *const u8 as i64,
+                V::Set(l) => Rc::as_ptr(l) as *const u8 as i64,
                 V::List(l) => Rc::as_ptr(l) as *const u8 as i64,
                 V::Obj(l) => Rc::as_ptr(l) as *const u8 as i64,
                 V::Dict(l) => Rc::as_ptr(l) as *const u8 as i64,
                 v => hash_i64(v),
             }),
-            "callable" => V::Bool(matches!(a[0], V::Fn(_))),
+            "callable" => V::Bool(match &arg!(0) {
+                V::Fn(f) => !matches!(**f, FnV::Object | FnV::Super(_, _, None) | FnV::Desc(..)),
+                V::Obj(o) => self.cs.has(o.class, "__call__"),
+                _ => false,
+            }),
             "input" => {
                 if let Some(p) = a.first() {
                     let p = self.str(p, sp)?;
@@ -3015,7 +4211,10 @@ impl Interp {
                 s(l.trim_end_matches('\n').trim_end_matches('\r'))
             }
             "bin" | "hex" | "oct" => {
-                let v = to_big(&arg!(0));
+                let v = match arg!(0) {
+                    v @ (V::Int(_) | V::Big(_) | V::Bool(_)) => to_big(&v),
+                    v => BigInt::from(self.int(&v, sp)?),
+                };
                 let (r, p) = match b {
                     "bin" => (2, "0b"),
                     "hex" => (16, "0x"),
@@ -3031,12 +4230,12 @@ impl Interp {
                 s(self.format(&arg!(0), &sp2, sp)?)
             }
             "exit" | "quit" | "sys.exit" => match a.first() {
-                None | Some(V::None) => return Err(Stop::Exit(0)),
-                Some(V::Int(i)) => return Err(Stop::Exit(*i as i32)),
+                None | Some(V::None) => return Err(exit(0)),
+                Some(V::Int(i)) => return Err(exit(*i as i32)),
                 Some(v) => {
                     let m = self.str(&v.clone(), sp)?;
-                    eprintln!("{m}");
-                    return Err(Stop::Exit(1));
+                    self.complain(&format!("{m}\n"));
+                    return Err(exit(1));
                 }
             },
             "open" => {
@@ -3045,19 +4244,37 @@ impl Interp {
                     Some(V::Str(m)) => m.s.to_string(),
                     _ => "r".into(),
                 };
-                let mode = mode.as_bytes()[0];
-                let text = if mode == b'r' {
-                    match host::with(|h| h.read_file(&p)) {
-                        Ok(t) => t.replace("\r\n", "\n"),
-                        Err(e) => return self.host_err(e, sp),
-                    }
-                } else {
-                    if let Err(e) = host::with(|h| h.write_file(&p, "", mode == b'a')) {
+                let (bin, plus) = (mode.contains('b'), mode.contains('+'));
+                let kind = mode.chars().filter(|c| "rwax".contains(*c)).collect::<String>();
+                if kind.len() != 1 || !mode.chars().all(|c| "rwaxbt+".contains(c)) {
+                    return self.err("ValueError", format!("invalid mode: '{mode}'"), sp);
+                }
+                let kind = kind.as_bytes()[0];
+                if kind == b'x' && host::with(|h| h.file_op("isfile", &p, "")).is_ok_and(|r| !r.is_empty()) {
+                    return self.err("FileExistsError", format!("[Errno 17] File exists: '{p}'"), sp);
+                }
+                if kind != b'r' {
+                    let r = if bin { host::with(|h| h.write_bytes(&p, "", kind == b'a')) } else { host::with(|h| h.write_file(&p, "", kind == b'a')) };
+                    if let Err(e) = r {
                         return self.host_err(e, sp);
                     }
-                    String::new()
+                }
+                let mut text = String::new();
+                if kind == b'r' || plus {
+                    match if bin { host::with(|h| h.read_bytes(&p)) } else { host::with(|h| h.read_file(&p)) } {
+                        Ok(t) if bin => text = t,
+                        Ok(t) => text = t.replace("\r\n", "\n"),
+                        Err(e) => return self.host_err(e, sp),
+                    }
+                }
+                let at = if kind == b'a' { text.len() } else { 0 };
+                let m = match (plus, bin) {
+                    (true, false) => b'+',
+                    (true, true) => b'P',
+                    (_, true) => kind.to_ascii_uppercase(),
+                    _ => kind,
                 };
-                V::File(Rc::new(FileO { path: p, mode, text: RefCell::new(text), pos: Cell::new(0) }))
+                V::File(Rc::new(FileO { path: p, mode: m, text: RefCell::new(text), pos: Cell::new(at) }))
             }
             "functools.reduce" => {
                 let f = arg!(0);
@@ -3075,14 +4292,14 @@ impl Interp {
             "random.random" => V::Float(self.rng.random()),
             "random.getrandbits" => {
                 let k = self.int(&arg!(0), sp)?;
-                big(BigInt::from(self.rng.bits(k)))
+                if k < 0 {
+                    return self.err("ValueError", "number of bits must be non-negative", sp);
+                }
+                big(crate::modules::big_bits(&mut self.rng, k))
             }
             "random.seed" => {
-                let k = match a.first() {
-                    Some(v) => self.int(&v.clone(), sp)?,
-                    None => 0x5eed,
-                };
-                self.rng = Mt::new(k);
+                let k = self.seed_key(a.first().cloned(), sp)?;
+                self.rng = Mt::keyed(&k);
                 V::None
             }
             "time.time" => V::Float(host::with(|h| h.now(true))),
@@ -3118,24 +4335,61 @@ impl Interp {
                 V::None
             }
             "json.loads" => {
-                let t = self.str(&arg!(0), sp)?;
-                match crate::json::parse(&t, &mut crate::json::Dyn) {
+                let t = match arg!(0) {
+                    V::Bytes(b) => String::from_utf8_lossy(&b.b.borrow()).into_owned(),
+                    V::Str(t) => t.s.to_string(),
+                    v => {
+                        let t = self.type_name(&v);
+                        return self.err("TypeError", format!("the JSON object must be str, bytes or bytearray, not {t}"), sp);
+                    }
+                };
+                let hooks = ["object_pairs_hook", "object_hook", "parse_int", "parse_float"].map(|k| kwarg(k).filter(|v| !matches!(v, V::None)));
+                let r = if hooks.iter().all(|h| h.is_none()) {
+                    crate::json::parse_at(&t, &mut crate::json::Dyn)
+                } else {
+                    match crate::json::parse_at(&t, &mut crate::json::Keep) {
+                        Ok(r) => return self.hooked(r, &hooks, sp),
+                        Err(e) => Err(e),
+                    }
+                };
+                match r {
                     Ok(v) => v,
-                    Err(m) => return self.err("ValueError", m, sp),
+                    Err((m, i)) => {
+                        let pos = t[..i].chars().count();
+                        let (l, c) = crate::ast::line_col(&t, i as u32);
+                        let found = self.cs.v.iter().position(|c| c.is_exc && &*c.name == "JSONDecodeError" && c.decl.as_ref().is_some_and(|d| d.span.s >= self.m.user_len));
+                        if let Some(k) = found {
+                            let e = self.construct(k as u32, vec![s(m), s(t), V::Int(pos as i64)], vec![], sp)?;
+                            return Err(self.raise(e, sp, false));
+                        }
+                        return self.lib_err("JSONDecodeError", "ValueError", format!("{m}: line {l} column {c} (char {pos})"), sp);
+                    }
                 }
+            }
+            "json.dumps" if kwarg("cls").is_some_and(|c| !matches!(c, V::None)) => {
+                let c = kwarg("cls").unwrap();
+                let kw: Vec<_> = kw.into_iter().filter(|k| &*k.0 != "cls").collect();
+                let e = self.call(&c, vec![], kw, sp)?;
+                return self.method(&e, "encode", vec![arg!(0)], vec![], sp);
             }
             "json.dumps" => {
                 let indent = match kwarg("indent") {
-                    Some(V::Int(i)) => Some(i.max(0) as usize),
+                    Some(V::Int(i)) => Some(" ".repeat(i.max(0) as usize)),
+                    Some(V::Str(t)) => Some(t.s.to_string()),
                     _ => None,
                 };
                 let sort = matches!(kwarg("sort_keys"), Some(V::Bool(true)));
                 let ascii = !matches!(kwarg("ensure_ascii"), Some(V::Bool(false)));
                 let mut o = String::new();
-                self.dumps(&arg!(0), indent, 0, sort, ascii, &mut o, sp)?;
+                let seps = match kwarg("separators") {
+                    Some(V::Tuple(t)) if t.len() == 2 => (self.str(&t[0], sp)?, self.str(&t[1], sp)?),
+                    _ => (if indent.is_some() { "," } else { ", " }.to_string(), ": ".to_string()),
+                };
+                let st = Dumps { ind: indent, sort, ascii, item: seps.0, key: seps.1, default: kwarg("default").filter(|v| !matches!(v, V::None)), open: RefCell::default() };
+                self.dumps(&arg!(0), &st, 0, &mut o, sp)?;
                 s(o)
             }
-            "copy.copy" | "copy.deepcopy" => self.copy(&arg!(0), b == "copy.deepcopy"),
+            "copy.copy" | "copy.deepcopy" => self.copy(&arg!(0), b == "copy.deepcopy")?,
             "os.path.exists" => {
                 let p = self.str(&arg!(0), sp)?;
                 match host::with(|h| h.exists(&p)) {
@@ -3154,8 +4408,22 @@ impl Interp {
             "operator.add" => return self.bin(Op::Add, &arg!(0), &arg!(1), sp),
             "operator.sub" => return self.bin(Op::Sub, &arg!(0), &arg!(1), sp),
             "operator.mul" => return self.bin(Op::Mul, &arg!(0), &arg!(1), sp),
-            _ if b.starts_with("math.") => {
+            _ if b.starts_with("math.") && !MORE_MATH.contains(&&b[5..]) => {
                 let f = &b[5..];
+                if let V::Obj(o) = &arg!(0) {
+                    let m = format!("__{f}__");
+                    if self.cs.has(o.class, &m) {
+                        return self.method(&a[0].clone(), &m, vec![], vec![], sp);
+                    }
+                }
+                if let ("log" | "log2" | "log10" | "sqrt", V::Big(n)) = (f, &a[0]) {
+                    if let Some(v) = big_math(f, n) {
+                        return Ok(match a.get(1) {
+                            Some(b) => V::Float(v / self.num(&b.clone(), sp)?.ln()),
+                            None => V::Float(v),
+                        });
+                    }
+                }
                 if let ("floor" | "ceil" | "trunc", V::Int(_) | V::Big(_)) = (f, &arg!(0)) {
                     return Ok(a.remove(0));
                 }
@@ -3168,102 +4436,86 @@ impl Interp {
                     Err((e, m)) => return self.err(e, m, sp),
                 }
             }
-            _ => return self.err("NameError", format!("{b} is not available"), sp),
+            _ => return self.more(b, a, kw, sp),
         })
     }
 
-    fn copy(&mut self, v: &V, deep: bool) -> V {
-        let c = |me: &mut Self, x: &V| if deep { me.copy(x, true) } else { x.clone() };
-        match v {
-            V::List(l) => {
-                let x: VecDeque<V> = l.v.borrow().clone().iter().map(|x| c(self, x)).collect();
-                V::List(Rc::new(ListO { v: RefCell::new(x), deque: l.deque, maxlen: l.maxlen }))
+    /// `copy.copy` and `copy.deepcopy`
+    pub(crate) fn copy(&mut self, v: &V, deep: bool) -> R<V> {
+        if self.copied.is_empty() {
+            let r = self.copy_in(v, deep);
+            self.copied.clear();
+            return r;
+        }
+        self.copy_in(v, deep)
+    }
+    fn copy_in(&mut self, v: &V, deep: bool) -> R<V> {
+        if deep {
+            if let Some((_, n)) = self.copied.iter().find(|x| same(&x.0, v) && matches!(v, V::List(_) | V::Dict(_) | V::Set(_) | V::Obj(_))) {
+                return Ok(n.clone());
             }
-            V::Tuple(t) => tuple(t.iter().map(|x| c(self, x)).collect()),
+        }
+        let c = |me: &mut Self, x: &V| if deep { me.copy_in(x, true) } else { Ok(x.clone()) };
+        Ok(match v {
+            V::List(l) => {
+                let new = Rc::new(ListO { v: RefCell::default(), deque: l.deque, maxlen: l.maxlen });
+                if deep {
+                    self.copied.push((v.clone(), V::List(new.clone())));
+                }
+                let xs: Vec<V> = l.v.borrow().iter().cloned().collect();
+                for x in xs {
+                    let x = c(self, &x)?;
+                    new.v.borrow_mut().push_back(x);
+                }
+                V::List(new)
+            }
+            V::Tuple(t) if deep => {
+                let mut o = vec![];
+                for x in t.iter() {
+                    o.push(c(self, x)?);
+                }
+                tuple(o)
+            }
             V::Dict(d) => {
-                let mut n = value_dict();
+                let new = Rc::new(DictO { d: RefCell::default(), kind: d.kind, factory: d.factory.clone() });
+                if deep {
+                    self.copied.push((v.clone(), V::Dict(new.clone())));
+                }
                 let es: Vec<(V, V)> = d.d.borrow().iter().cloned().collect();
                 for (k, x) in es {
-                    let x = c(self, &x);
-                    n.insert(k, x);
+                    let (k, x) = (c(self, &k)?, c(self, &x)?);
+                    new.d.borrow_mut().insert(k, x);
                 }
-                V::Dict(Rc::new(DictO { d: RefCell::new(n), kind: d.kind, factory: d.factory.clone() }))
+                V::Dict(new)
             }
             V::Set(d) => V::Set(Rc::new(SetO { d: RefCell::new(d.d.borrow().clone()), frozen: d.frozen })),
             V::Obj(o) if !self.cs.v[o.class as usize].is_enum => {
+                let m = if deep { "__deepcopy__" } else { "__copy__" };
+                if self.cs.has(o.class, m) {
+                    let a = if deep { vec![dict(value_dict())] } else { vec![] };
+                    return self.method(v, m, a, vec![], NOSPAN);
+                }
                 let f = o.f.borrow().clone();
-                V::Obj(Rc::new(ObjO { class: o.class, f: RefCell::new(f.iter().map(|x| c(self, x)).collect()) }))
+                let new = obj(o.class, vec![]);
+                let V::Obj(n) = &new else { unreachable!() };
+                if deep {
+                    self.copied.push((v.clone(), new.clone()));
+                }
+                for x in f {
+                    let x = c(self, &x)?;
+                    n.f.borrow_mut().push(x);
+                }
+                let x = o.x.borrow().clone();
+                for (k, x) in x {
+                    // The built-in value inside a subclass is part of the object.
+                    let x = if &*k == "." { self.copy_in(&x, deep)? } else { c(self, &x)? };
+                    n.x.borrow_mut().push((k, x));
+                }
+                new
             }
+            V::Bytes(b) => V::Bytes(Rc::new(BytesO { b: RefCell::new(b.b.borrow().clone()), array: b.array })),
             _ => v.clone(),
-        }
-    }
-
-    fn dumps(&mut self, v: &V, ind: Option<usize>, lvl: usize, sort: bool, ascii: bool, o: &mut String, sp: Span) -> R<()> {
-        let nl = |o: &mut String, l: usize| {
-            if let Some(n) = ind {
-                o.push('\n');
-                o.push_str(&" ".repeat(n * l));
-            }
-        };
-        let comma = if ind.is_some() { "," } else { ", " };
-        match v {
-            V::None => o.push_str("null"),
-            V::Bool(b) => o.push_str(if *b { "true" } else { "false" }),
-            V::Int(_) | V::Big(_) => o.push_str(&self.repr(v, sp)?),
-            V::Float(f) => o.push_str(&crate::json::float(*f)),
-            V::Str(s) => crate::json::quote(&s.s, ascii, o),
-            V::List(_) | V::Tuple(_) => {
-                let xs = self.iter(v, sp)?;
-                o.push('[');
-                for (i, x) in xs.iter().enumerate() {
-                    if i > 0 {
-                        o.push_str(comma);
-                    }
-                    nl(o, lvl + 1);
-                    self.dumps(x, ind, lvl + 1, sort, ascii, o, sp)?;
-                }
-                if !xs.is_empty() {
-                    nl(o, lvl);
-                }
-                o.push(']');
-            }
-            V::Dict(d) => {
-                let mut es: Vec<(V, V)> = d.d.borrow().iter().cloned().collect();
-                if sort {
-                    let ks = self.sort(es.iter().map(|e| e.0.clone()).collect(), None, false, sp)?;
-                    es = ks.into_iter().map(|k| (k.clone(), d.d.borrow().get(&k).cloned().unwrap())).collect();
-                }
-                o.push('{');
-                for (i, (k, x)) in es.iter().enumerate() {
-                    if i > 0 {
-                        o.push_str(comma);
-                    }
-                    nl(o, lvl + 1);
-                    let ks = match k {
-                        V::Str(s) => s.s.to_string(),
-                        V::None => "null".into(),
-                        V::Bool(b) => b.to_string(),
-                        V::Int(_) | V::Float(_) | V::Big(_) => self.repr(k, sp)?,
-                        _ => {
-                            let t = self.type_name(k);
-                            return self.err("TypeError", format!("keys must be str, int, float, bool or None, not {t}"), sp);
-                        }
-                    };
-                    crate::json::quote(&ks, ascii, o);
-                    o.push_str(": ");
-                    self.dumps(x, ind, lvl + 1, sort, ascii, o, sp)?;
-                }
-                if !es.is_empty() {
-                    nl(o, lvl);
-                }
-                o.push('}');
-            }
-            _ => {
-                let t = self.type_name(v);
-                return self.err("TypeError", format!("Object of type {t} is not JSON serializable"), sp);
-            }
-        }
-        Ok(())
+        })
     }
 
     // ------------------------------------------------- methods on any value
@@ -3291,35 +4543,31 @@ impl Interp {
                 }
             };
         }
+        if n.starts_with("__") && !matches!(r, V::Obj(_) | V::Fn(_)) {
+            return self.more_methods(r, n, a, kw, sp);
+        }
         match r {
             V::Obj(o) => {
-                if let Some((f, k, c)) = self.cs.method(o.class, n) {
-                    let mut v = match k {
-                        MKind::Static => vec![],
-                        MKind::Class => vec![self.classes[c as usize].clone()],
-                        MKind::Property => {
-                            let g = self.call_user(&f, &Rc::new(vec![]), vec![r.clone()], vec![], sp)?;
-                            return self.call(&g, a, kw, sp);
-                        }
-                        MKind::Normal => vec![r.clone()],
-                    };
-                    v.extend(a);
-                    if k == MKind::Normal && self.is_memo(&f) {
-                        let f = V::Fn(Rc::new(FnV::User { f, free: Rc::new(vec![]), bound: None, defs: Rc::new(vec![]) }));
-                        return self.call(&f, v, kw, sp);
+                let c = o.class;
+                if let Some((f, MKind::Normal, k)) = self.cs.method(c, n) {
+                    let shadow = self.cs.field(c, n).is_some() || !o.x.borrow().is_empty();
+                    if !shadow && !self.is_memo(&f) {
+                        let mut v = Vec::with_capacity(argc + 1);
+                        v.push(r.clone());
+                        v.extend(a);
+                        let free = self.mfree(k, &f);
+                        return self.call_user(&f, &free, v, kw, sp);
                     }
-                    return self.call_user(&f, &Rc::new(vec![]), v, kw, sp);
                 }
-                if self.cs.field(o.class, n).is_some() {
-                    let f = self.attr(r, n, sp)?;
-                    return self.call(&f, a, kw, sp);
-                }
-                let t = self.type_name(r);
-                if n == "__getitem__" {
-                    return self.err("TypeError", format!("'{t}' object is not subscriptable"), sp);
-                }
-                self.err("AttributeError", format!("'{t}' object has no attribute '{n}'"), sp)
+                let f = self.attr(r, n, sp)?;
+                self.call(&f, a, kw, sp)
             }
+            V::Fn(f) if matches!(**f, FnV::Re(_) | FnV::Match(_)) && !n.starts_with("__") || matches!((r, n), (V::Fn(f), "__getitem__") if matches!(**f, FnV::Match(_))) => match &**f {
+                FnV::Re(p) => self.re_method(&p.clone(), n, a, kw, sp),
+                FnV::Match(m) => self.match_method(m, n, a, kw, sp),
+                _ => unreachable!(),
+            },
+            V::Fn(f) if matches!((&**f, n), (_, "cache_info" | "cache_clear" | "__wrapped__")) && !matches!(**f, FnV::Class(_)) => self.memo_method(r, n, a, kw, sp),
             V::Fn(_) => {
                 let f = self.attr(r, n, sp)?;
                 self.call(&f, a, kw, sp)
@@ -3423,7 +4671,7 @@ impl Interp {
                         l.v.borrow_mut().clear();
                         V::None
                     }
-                    "copy" => self.copy(r, false),
+                    "copy" => self.copy(r, false)?,
                     "index" | "count" | "remove" => {
                         let x = arg!(0);
                         let v: Vec<V> = l.v.borrow().iter().cloned().collect();
@@ -3445,21 +4693,25 @@ impl Interp {
                         match n {
                             "count" => V::Int(c),
                             "index" => {
-                                let r = self.repr(&x, sp)?;
-                                return self.err("ValueError", format!("{r} is not in list"), sp);
+                                let k = if l.deque { "deque" } else { "list" };
+                                return self.err("ValueError", format!("{k}.index(x): x not in {k}"), sp);
                             }
-                            _ => return self.err("ValueError", "list.remove(x): x not in list", sp),
+                            _ => {
+                                let k = if l.deque { "deque" } else { "list" };
+                                return self.err("ValueError", format!("{k}.remove(x): x not in {k}"), sp);
+                            }
                         }
                     }
-                    _ => return self.no_method(r, n, sp),
+                    _ => return self.no_method(r, n, a, kw, sp),
                 })
             }
+            V::Bool(b) => self.method(&V::Int(*b as i64), n, a, kw, sp),
             V::Tuple(t) => match n {
                 "index" | "count" => {
                     let l = list(t.to_vec());
                     self.method(&l, n, a, kw, sp)
                 }
-                _ => self.no_method(r, n, sp),
+                _ => self.no_method(r, n, a, kw, sp),
             },
             V::Dict(d) => Ok(match n {
                 "get" => {
@@ -3467,8 +4719,9 @@ impl Interp {
                     let v = d.d.borrow().get(&a[0]).cloned();
                     v.unwrap_or_else(|| a.get(1).cloned().unwrap_or(V::None))
                 }
-                "keys" => list(d.d.borrow().keys()),
-                "values" | "elements" => {
+                "keys" => V::View(d.clone(), 0),
+                "values" if d.kind != DK::Counter || n == "values" => V::View(d.clone(), 1),
+                "elements" => {
                     if n == "elements" {
                         let mut o = vec![];
                         for (k, v) in d.d.borrow().iter() {
@@ -3476,11 +4729,11 @@ impl Interp {
                                 (0..*c).for_each(|_| o.push(k.clone()))
                             }
                         }
-                        return Ok(list(o));
+                        return Ok(iter_vec(o));
                     }
-                    list(d.d.borrow().iter().map(|x| x.1.clone()).collect::<Vec<_>>())
+                    V::None
                 }
-                "items" => list(d.d.borrow().iter().map(|x| tuple(vec![x.0.clone(), x.1.clone()])).collect::<Vec<_>>()),
+                "items" => V::View(d.clone(), 2),
                 "pop" => {
                     let x = d.d.borrow_mut().remove(&arg!(0));
                     match (x, a.get(1)) {
@@ -3521,6 +4774,12 @@ impl Interp {
                             self.dict_update(d, &x, sp)?
                         }
                     }
+                    if d.kind == DK::Counter && !kw.is_empty() {
+                        let mut x = crate::value::Dict::default();
+                        kw.into_iter().for_each(|(k, v)| x.insert(s(&*k), v));
+                        self.count_into(d, &crate::value::dict(x), if n == "update" { 1 } else { -1 }, sp)?;
+                        return Ok(V::None);
+                    }
                     for (k, v) in kw {
                         d.d.borrow_mut().insert(s(&*k), v);
                     }
@@ -3544,7 +4803,7 @@ impl Interp {
                     d.d.borrow_mut().clear();
                     V::None
                 }
-                "copy" => self.copy(r, false),
+                "copy" => self.copy(r, false)?,
                 "most_common" if d.kind == DK::Counter => {
                     let es: Vec<(V, V)> = d.d.borrow().iter().cloned().collect();
                     let mut es = self.most_common(es);
@@ -3557,7 +4816,7 @@ impl Interp {
                     let v = self.method(r, "values", vec![], vec![], sp)?;
                     self.builtin("sum", vec![v], vec![], sp)?
                 }
-                _ => return self.no_method(r, n, sp),
+                _ => return self.no_method(r, n, a, kw, sp),
             }),
             V::Set(d) => {
                 let mut sets = vec![];
@@ -3598,7 +4857,7 @@ impl Interp {
                         d.d.borrow_mut().clear();
                         V::None
                     }
-                    "copy" => self.copy(r, false),
+                    "copy" => self.copy(r, false)?,
                     "union" | "intersection" | "difference" | "symmetric_difference" => {
                         let op = match n {
                             "union" => Op::BitOr,
@@ -3606,7 +4865,7 @@ impl Interp {
                             "difference" => Op::Sub,
                             _ => Op::BitXor,
                         };
-                        let mut acc = self.copy(r, false);
+                        let mut acc = self.copy(r, false)?;
                         for x in sets {
                             acc = self.bin(op, &acc, &x, sp)?;
                         }
@@ -3635,7 +4894,7 @@ impl Interp {
                         let b = d.d.borrow().iter().all(|(k, _)| !o.has(k));
                         V::Bool(b)
                     }
-                    _ => return self.no_method(r, n, sp),
+                    _ => return self.no_method(r, n, a, kw, sp),
                 })
             }
             V::Str(t) => {
@@ -3745,84 +5004,20 @@ impl Interp {
                     }
                     "removeprefix" => s(t.strip_prefix(&*sarg!(0).s).unwrap_or(t)),
                     "removesuffix" => s(t.strip_suffix(&*sarg!(0).s).unwrap_or(t)),
-                    "format" => {
-                        let mut o = String::new();
-                        let mut auto = 0;
-                        let mut c = t.chars().peekable();
-                        while let Some(x) = c.next() {
-                            if (x == '{' || x == '}') && c.peek() == Some(&x) {
-                                c.next();
-                                o.push(x);
-                            } else if x == '{' {
-                                let f: String = c.by_ref().take_while(|c| *c != '}').collect();
-                                let (nm, spec) = f.split_once(':').unwrap_or((&f, ""));
-                                let (nm, conv) = nm.split_once('!').unwrap_or((nm, ""));
-                                let v = if nm.is_empty() {
-                                    auto += 1;
-                                    a.get(auto - 1).cloned()
-                                } else if let Ok(i) = nm.parse::<usize>() {
-                                    a.get(i).cloned()
-                                } else {
-                                    kwarg(nm)
-                                };
-                                let Some(v) = v else {
-                                    return self.err("IndexError", "Replacement index out of range for positional args tuple", sp);
-                                };
-                                let v = if conv == "r" { s(self.repr(&v, sp)?) } else { v };
-                                o.push_str(&self.format(&v, spec, sp)?);
-                            } else {
-                                o.push(x)
-                            }
-                        }
-                        s(o)
+                    "format" => s(self.str_format(t, &a, &kw, sp)?),
+                    "format_map" => {
+                        let kv = arg!(0);
+                        s(self.str_format_map(t, &kv, sp)?)
                     }
-                    "encode" => return self.err("AttributeError", "bytes are not supported", sp),
                     _ if n.starts_with("is") => V::Bool(str_test(t, n)),
-                    _ => return self.no_method(r, n, sp),
+                    _ => return self.no_method(r, n, a, kw, sp),
                 })
             }
-            V::Int(_) | V::Big(_) => match n {
-                "bit_length" => Ok(V::Int(to_big(r).bits() as i64)),
-                "bit_count" => Ok(V::Int(to_big(r).abs().to_str_radix(2).matches('1').count() as i64)),
-                _ => self.no_method(r, n, sp),
-            },
-            V::Float(f) => match n {
-                "is_integer" => Ok(V::Bool(f.fract() == 0.0)),
-                _ => self.no_method(r, n, sp),
-            },
-            V::File(f) => Ok(match n {
-                "read" => {
-                    let t = f.text.borrow();
-                    let r = s(&t[f.pos.get()..]);
-                    f.pos.set(t.len());
-                    r
-                }
-                "readline" => {
-                    let t = f.text.borrow();
-                    let r = t[f.pos.get()..].split_inclusive('\n').next().unwrap_or("").to_string();
-                    f.pos.set(f.pos.get() + r.len());
-                    s(r)
-                }
-                "readlines" => list(self.iter(r, sp)?),
-                "write" => {
-                    let t = sarg!(0);
-                    if f.mode == b'r' {
-                        return self.err("OSError", "not writable", sp);
-                    }
-                    if let Err(e) = host::with(|h| h.write_file(&f.path, &t.s, true)) {
-                        return self.host_err(e, sp);
-                    }
-                    V::Int(t.len() as i64)
-                }
-                "close" | "flush" => V::None,
-                _ => return self.no_method(r, n, sp),
-            }),
-            _ => self.no_method(r, n, sp),
+            _ => self.no_method(r, n, a, kw, sp),
         }
     }
-    fn no_method<T>(&mut self, r: &V, n: &str, sp: Span) -> R<T> {
-        let t = self.type_name(r);
-        self.err("AttributeError", format!("'{t}' object has no attribute '{n}'"), sp)
+    fn no_method(&mut self, r: &V, n: &str, a: Vec<V>, kw: Vec<(Rc<str>, V)>, sp: Span) -> R<V> {
+        self.more_methods(r, n, a, kw, sp)
     }
 }
 
@@ -3843,6 +5038,7 @@ pub fn dunder(op: Op) -> &'static str {
         Op::BitXor => "__xor__",
         Op::Shl => "__lshift__",
         Op::Shr => "__rshift__",
+        Op::MatMul => "__matmul__",
     }
 }
 pub fn to_big(v: &V) -> BigInt {
@@ -3945,7 +5141,7 @@ pub fn math(f: &str, x: f64, y: Option<f64>) -> Result<MathR, (&'static str, Str
             "log10" => x.log10(),
             "fabs" => x.abs(),
             "atan2" => x.atan2(y.unwrap_or(0.0)),
-            "hypot" => x.hypot(y.unwrap_or(0.0)),
+            "hypot" => crate::num::norm(&[x, y.unwrap_or(0.0)]),
             "copysign" => x.copysign(y.unwrap_or(1.0)),
             "fmod" => {
                 if y == Some(0.0) {
@@ -3955,5 +5151,37 @@ pub fn math(f: &str, x: f64, y: Option<f64>) -> Result<MathR, (&'static str, Str
             }
             _ => return Err(("NameError", format!("math.{f} is not available"))),
         })),
+    }
+}
+
+/// Drop a value that is most likely a number, for which there is nothing to do.
+#[inline(always)]
+fn done(v: V) {
+    if matches!(v, V::Int(_) | V::Float(_) | V::Undef | V::None | V::Bool(_)) {
+        std::mem::forget(v)
+    }
+}
+/// Arithmetic on two plain numbers, when nothing about it is out of the ordinary.
+#[inline(always)]
+fn quick(op: Op, a: &V, b: &V) -> Option<V> {
+    match (a, b) {
+        (V::Int(x), V::Int(y)) => match op {
+            Op::Add => x.checked_add(*y).map(V::Int),
+            Op::Sub => x.checked_sub(*y).map(V::Int),
+            Op::Mul => x.checked_mul(*y).map(V::Int),
+            Op::Mod if *y > 0 => Some(V::Int(x.rem_euclid(*y))),
+            Op::FloorDiv if *y > 0 => Some(V::Int(x.div_euclid(*y))),
+            Op::BitAnd => Some(V::Int(x & y)),
+            Op::BitXor => Some(V::Int(x ^ y)),
+            _ => None,
+        },
+        (V::Float(x), V::Float(y)) => match op {
+            Op::Add => Some(V::Float(x + y)),
+            Op::Sub => Some(V::Float(x - y)),
+            Op::Mul => Some(V::Float(x * y)),
+            Op::Div if *y != 0.0 => Some(V::Float(x / y)),
+            _ => None,
+        },
+        _ => None,
     }
 }

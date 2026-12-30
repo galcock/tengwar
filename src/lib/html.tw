@@ -1,0 +1,19 @@
+def html__escape(s, quote=True):
+    s = s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+    if quote:
+        s = s.replace('"', "&quot;").replace("'", "&#x27;")
+    return s
+
+def html__unescape(s):
+    if "&" not in s:
+        return s
+    names = {"amp": "&", "lt": "<", "gt": ">", "quot": '"', "apos": "'", "nbsp": "\xa0", "copy": "\xa9", "reg": "\xae", "hellip": "\u2026", "mdash": "\u2014", "ndash": "\u2013", "lsquo": "\u2018", "rsquo": "\u2019", "ldquo": "\u201c", "rdquo": "\u201d", "bull": "\u2022", "middot": "\xb7", "trade": "\u2122", "euro": "\u20ac", "pound": "\xa3", "yen": "\xa5", "cent": "\xa2", "deg": "\xb0", "times": "\xd7", "divide": "\xf7", "plusmn": "\xb1", "frac12": "\xbd", "laquo": "\xab", "raquo": "\xbb", "sect": "\xa7", "para": "\xb6", "larr": "\u2190", "rarr": "\u2192", "uarr": "\u2191", "darr": "\u2193", "eacute": "\xe9", "egrave": "\xe8", "agrave": "\xe0", "ccedil": "\xe7", "uuml": "\xfc", "ouml": "\xf6", "auml": "\xe4", "szlig": "\xdf", "ntilde": "\xf1"}
+
+    def one(m):
+        t = m[1]
+        if t[0] == "#":
+            n = int(t[2:], 16) if t[1] in "xX" else int(t[1:])
+            return chr(n) if 0 < n < 0x110000 and not 0xd800 <= n < 0xe000 else "\ufffd"
+        return names.get(t, m[0])
+
+    return re.sub(r"&(#[0-9]+|#[xX][0-9a-fA-F]+|[a-zA-Z][a-zA-Z0-9]*);?", one, s)

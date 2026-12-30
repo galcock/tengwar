@@ -1,0 +1,49 @@
+# What runs before what: filters before values, all of a line before any of it is written.
+from functools import lru_cache
+
+
+def loud(n: int) -> int:
+    print("loud", n)
+    if n < 0:
+        raise ValueError(f"negative: {n}")
+    return n * 2
+
+
+def deep(i: int) -> int:
+    return 1 + max((deep(j) for j in range(i) if j != 1), default=0)
+
+
+def longest(values: list[int]) -> int:
+    @lru_cache(maxsize=None)
+    def ending_at(i: int) -> int:
+        return 1 + max((ending_at(j) for j in range(i) if values[j] < values[i]), default=0)
+
+    return max((ending_at(i) for i in range(len(values))), default=0)
+
+
+print("a", loud(1), f"b {loud(2)} c", loud(3), sep="|")
+for n in [4, -4]:
+    try:
+        print(f"{n!r} -> {loud(n)}!", "tail")
+    except ValueError as e:
+        print("failed:", e)
+    try:
+        print("list", *[loud(k) for k in [n, 1]])
+    except ValueError as e:
+        print("failed:", e)
+    try:
+        print(*(loud(k) for k in [1, n]), sep=", ")
+    except ValueError as e:
+        print("failed:", e)
+    try:
+        print(*map(loud, [1, n]), sep=", ", end=".\n")
+    except ValueError as e:
+        print("failed:", e)
+
+xs = [4, 9, 2, 7, 5, 1]
+print(deep(4), longest([10, 9, 2, 5, 3, 7, 101, 18]), longest([]))
+print(max(loud(x) for x in xs if x % 2), min(loud(x) for x in xs if x > 4), sum(loud(x) for x in xs if x < 3))
+print(max((x for x in xs if x > 3), key=lambda x: -x), min((x + 0.5 for x in xs if x > 3), default=0.0), sum(x / 2 for x in xs if x > 3))
+print(any(loud(x) > 13 for x in xs if x > 3), all(loud(x) < 11 for x in xs if x > 3), next((loud(x) for x in xs if x < 3), None))
+print(sorted({loud(x) % 3 for x in xs if x > 3}), {x: loud(x) for x in xs if x > 6}, dict((x, loud(x)) for x in xs if x > 6))
+print(set(loud(x) for x in xs if x > 7), tuple(loud(x) for x in xs if x > 7), "-".join(str(loud(x)) for x in xs if x > 3))

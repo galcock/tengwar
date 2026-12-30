@@ -1,0 +1,763 @@
+class decimal__DecimalException(ArithmeticError):
+    pass
+
+class decimal__InvalidOperation(decimal__DecimalException):
+    pass
+
+class decimal__DivisionByZero(decimal__DecimalException, ZeroDivisionError):
+    pass
+
+class decimal__DivisionUndefined(decimal__InvalidOperation, ZeroDivisionError):
+    pass
+
+class decimal__ConversionSyntax(decimal__InvalidOperation):
+    pass
+
+class decimal__DivisionImpossible(decimal__InvalidOperation):
+    pass
+
+class decimal__Inexact(decimal__DecimalException):
+    pass
+
+class decimal__Overflow(decimal__DecimalException):
+    pass
+
+class decimal__Context:
+    def __init__(self, prec=28, rounding="ROUND_HALF_EVEN", Emin=-999999, Emax=999999, capitals=1, clamp=0, flags=None, traps=None):
+        self.prec = prec
+        self.rounding = rounding
+        self.Emin = Emin
+        self.Emax = Emax
+        self.capitals = capitals
+        self.clamp = clamp
+        self.traps = traps or {}
+        self.flags = flags or {}
+
+    def copy(self):
+        return decimal__Context(self.prec, self.rounding)
+
+    def create_decimal(self, v="0"):
+        return +decimal__Decimal(v)
+
+    def quantize(self, a, b):
+        return a.quantize(b)
+
+    def __repr__(self):
+        return f"Context(prec={self.prec}, rounding={self.rounding}, Emin={self.Emin}, Emax={self.Emax}, capitals={self.capitals}, clamp={self.clamp}, flags=[], traps=[InvalidOperation, DivisionByZero, Overflow])"
+
+class decimal___Now:
+    ctx = decimal__Context()
+
+def decimal__getcontext():
+    return decimal___Now.ctx
+
+def decimal__setcontext(c):
+    decimal___Now.ctx = c
+
+class decimal__localcontext:
+    def __init__(self, ctx=None, **kw):
+        self.new = (ctx or decimal___Now.ctx).copy()
+        for k, v in kw.items():
+            setattr(self.new, k, v)
+
+    def __enter__(self):
+        self.old = decimal___Now.ctx
+        decimal___Now.ctx = self.new
+        return self.new
+
+    def __exit__(self, *a):
+        decimal___Now.ctx = self.old
+        return False
+
+class decimal__DecimalTuple(NamedTuple):
+    sign: int
+    digits: tuple
+    exponent: int
+
+def decimal___cut(n, k, mode, neg):
+    # n / 10**k rounded to an integer; n is not negative.
+    p = 10 ** k
+    q, r = divmod(n, p)
+    if not r:
+        return q
+    if mode == "ROUND_HALF_EVEN":
+        up = 2 * r > p or 2 * r == p and q % 2 == 1
+    elif mode == "ROUND_HALF_UP":
+        up = 2 * r >= p
+    elif mode == "ROUND_HALF_DOWN":
+        up = 2 * r > p
+    elif mode == "ROUND_UP":
+        up = True
+    elif mode == "ROUND_DOWN":
+        up = False
+    elif mode == "ROUND_CEILING":
+        up = not neg
+    elif mode == "ROUND_FLOOR":
+        up = neg
+    elif mode == "ROUND_05UP":
+        up = q % 5 == 0
+    else:
+        raise TypeError("valid values for rounding are:\n  [ROUND_CEILING, ROUND_FLOOR, ROUND_UP, ROUND_DOWN,\n   ROUND_HALF_UP, ROUND_HALF_DOWN, ROUND_HALF_EVEN,\n   ROUND_05UP]")
+    return q + 1 if up else q
+
+def decimal___make(neg, n, e, kind=""):
+    d = object.__new__(decimal__Decimal)
+    d._neg = neg
+    d._n = n
+    d._e = e
+    d._k = kind
+    return d
+
+def decimal___fix(neg, n, e):
+    c = decimal___Now.ctx
+    k = len(str(n)) - c.prec
+    if k > 0:
+        n = decimal___cut(n, k, c.rounding, neg)
+        e += k
+        if len(str(n)) > c.prec:
+            n //= 10
+            e += 1
+    return decimal___make(neg, n, e)
+
+def decimal___ratio(a, b, prec):
+    neg = (a < 0) != (b < 0)
+    a, b = abs(a), abs(b)
+    k = max(0, prec - len(str(a)) + len(str(b)) + 1)
+    q, r = divmod(a * 10 ** k, b)
+    if r and q % 5 == 0:
+        q += 1
+    e = -k
+    while not r and e < 0 and q % 10 == 0:
+        q //= 10
+        e += 1
+    return decimal___make(neg, q, e)
+
+class decimal__Decimal:
+    __slots__ = ("_neg", "_n", "_e", "_k")
+
+    def __init__(self, value="0", context=None):
+        self._neg = False
+        self._n = 0
+        self._e = 0
+        self._k = ""
+        v = value
+        if isinstance(v, bool) or isinstance(v, int):
+            self._neg = v < 0
+            self._n = abs(int(v))
+        elif isinstance(v, decimal__Decimal):
+            self._neg, self._n, self._e, self._k = v._neg, v._n, v._e, v._k
+        elif isinstance(v, float):
+            if math.isfinite(v):
+                a, b = abs(v).as_integer_ratio()
+                k = b.bit_length() - 1
+                self._neg = math.copysign(1.0, v) < 0
+                self._n = a * 5 ** k
+                self._e = -k
+            else:
+                self._k = "n" if v != v else "F"
+                self._neg = v < 0
+        elif isinstance(v, str):
+            m = re.fullmatch(r"([-+])?(?:(\d+)(?:\.(\d*))?(?:E([-+]?\d+))?|\.(\d+)(?:E([-+]?\d+))?|(Inf(?:inity)?)|(s?NaN)(\d*))", v.strip().replace("_", ""), re.IGNORECASE)
+            if not m:
+                raise decimal__InvalidOperation([decimal__ConversionSyntax])
+            self._neg = m[1] == "-"
+            if m[7]:
+                self._k = "F"
+            elif m[8]:
+                self._k = "n"
+            else:
+                a, f, e = (m[2], m[3] or "", m[4]) if m[2] is not None else ("", m[5], m[6])
+                self._n = int(a + f)
+                self._e = int(e or 0) - len(f)
+        elif isinstance(v, (tuple, list)):
+            s, d, e = v
+            self._neg = bool(s)
+            self._n = int("".join([str(x) for x in d]) or "0")
+            self._e = e
+        else:
+            raise TypeError(f"conversion from {type(v).__name__} to Decimal is not supported")
+
+    @classmethod
+    def from_float(cls, f):
+        return cls(f)
+
+    def _of(self, o):
+        if isinstance(o, decimal__Decimal):
+            return o
+        if isinstance(o, int):
+            return decimal__Decimal(o)
+        return None
+
+    def is_nan(self):
+        return self._k == "n"
+
+    def is_infinite(self):
+        return self._k == "F"
+
+    def is_finite(self):
+        return not self._k
+
+    def is_zero(self):
+        return not self._k and self._n == 0
+
+    def is_signed(self):
+        return self._neg
+
+    def _s(self):
+        return -self._n if self._neg else self._n
+
+    def __str__(self):
+        sign = "-" if self._neg else ""
+        if self._k:
+            return sign + ("NaN" if self._k == "n" else "Infinity")
+        t = str(self._n)
+        left = self._e + len(t)
+        if self._e <= 0 and left > -6:
+            dot = left
+        else:
+            dot = 1
+        if dot <= 0:
+            a, b = "0", "." + "0" * -dot + t
+        elif dot >= len(t):
+            a, b = t + "0" * (dot - len(t)), ""
+        else:
+            a, b = t[:dot], "." + t[dot:]
+        e = "" if left == dot else f"E{left - dot:+d}"
+        return sign + a + b + e
+
+    def __repr__(self):
+        return f"Decimal('{self}')"
+
+    def as_tuple(self):
+        if self._k:
+            return decimal__DecimalTuple(int(self._neg), (0,) if self._k == "F" else (), self._k)
+        return decimal__DecimalTuple(int(self._neg), tuple([int(c) for c in str(self._n)]), self._e)
+
+    def as_integer_ratio(self):
+        if self._k:
+            raise (ValueError if self._k == "n" else OverflowError)("cannot convert " + ("NaN" if self._k == "n" else "Infinity") + " to integer ratio")
+        if self._e >= 0:
+            return self._s() * 10 ** self._e, 1
+        d = 10 ** -self._e
+        g = math.gcd(self._n, d)
+        return self._s() // g, d // g
+
+    def adjusted(self):
+        return 0 if self._k else self._e + len(str(self._n)) - 1
+
+    def _odd(self, a, b, op):
+        # A result that involves NaN or infinity.
+        if a._k == "n" or b._k == "n":
+            return decimal___make(False, 0, 0, "n")
+        if op == "+":
+            if a._k and b._k and a._neg != b._neg:
+                raise decimal__InvalidOperation([decimal__InvalidOperation])
+            return a if a._k else b
+        if op == "*":
+            if a.is_zero() or b.is_zero():
+                raise decimal__InvalidOperation([decimal__InvalidOperation])
+            return decimal___make(a._neg != b._neg, 0, 0, "F")
+        if a._k and b._k:
+            raise decimal__InvalidOperation([decimal__InvalidOperation])
+        return decimal___make(a._neg != b._neg, 0, 0, "F") if a._k else decimal___make(a._neg != b._neg, 0, 0)
+
+    def __add__(self, o):
+        b = self._of(o)
+        if b is None:
+            return NotImplemented
+        if self._k or b._k:
+            return self._odd(self, b, "+")
+        e = min(self._e, b._e)
+        v = self._s() * 10 ** (self._e - e) + b._s() * 10 ** (b._e - e)
+        neg = v < 0 or v == 0 and self._neg and b._neg
+        return decimal___fix(neg, abs(v), e)
+
+    __radd__ = __add__
+
+    def __neg__(self):
+        if self._k:
+            return decimal___make(not self._neg, 0, 0, self._k)
+        return decimal___fix(not self._neg and self._n != 0, self._n, self._e)
+
+    def __pos__(self):
+        return self if self._k else decimal___fix(self._neg and self._n != 0, self._n, self._e)
+
+    def __abs__(self):
+        return self if self._k == "n" else decimal___make(False, 0, 0, "F") if self._k else decimal___fix(False, self._n, self._e)
+
+    def __sub__(self, o):
+        b = self._of(o)
+        if b is None:
+            return NotImplemented
+        return self + b.copy_negate()
+
+    def __rsub__(self, o):
+        b = self._of(o)
+        return NotImplemented if b is None else b - self
+
+    def __mul__(self, o):
+        b = self._of(o)
+        if b is None:
+            return NotImplemented
+        if self._k or b._k:
+            return self._odd(self, b, "*")
+        return decimal___fix(self._neg != b._neg, self._n * b._n, self._e + b._e)
+
+    __rmul__ = __mul__
+
+    def __truediv__(self, o):
+        b = self._of(o)
+        if b is None:
+            return NotImplemented
+        if self._k or b._k:
+            return self._odd(self, b, "/")
+        neg = self._neg != b._neg
+        if not b._n:
+            if not self._n:
+                raise decimal__InvalidOperation([decimal__DivisionUndefined])
+            raise decimal__DivisionByZero([decimal__DivisionByZero])
+        want = self._e - b._e
+        if not self._n:
+            return decimal___make(neg, 0, want)
+        k = len(str(b._n)) - len(str(self._n)) + decimal___Now.ctx.prec + 1
+        e = want - k
+        if k >= 0:
+            q, r = divmod(self._n * 10 ** k, b._n)
+        else:
+            q, r = divmod(self._n, b._n * 10 ** -k)
+        if r:
+            if q % 5 == 0:
+                q += 1
+        else:
+            while e < want and q % 10 == 0:
+                q //= 10
+                e += 1
+        return decimal___fix(neg, q, e)
+
+    def __rtruediv__(self, o):
+        b = self._of(o)
+        return NotImplemented if b is None else b / self
+
+    def _parts(self, b):
+        if self._k or b._k:
+            if self._k == "n" or b._k == "n":
+                n = decimal___make(False, 0, 0, "n")
+                return n, n
+            if self._k:
+                raise decimal__InvalidOperation([decimal__InvalidOperation])
+            return decimal___make(self._neg != b._neg, 0, 0), self
+        if not b._n:
+            if not self._n:
+                raise decimal__InvalidOperation([decimal__DivisionUndefined])
+            return None, None
+        e = min(self._e, b._e)
+        q, r = divmod(self._n * 10 ** (self._e - e), b._n * 10 ** (b._e - e))
+        if len(str(q)) > decimal___Now.ctx.prec:
+            raise decimal__InvalidOperation([decimal__DivisionImpossible])
+        return decimal___make(self._neg != b._neg, q, 0), decimal___fix(self._neg, r, e)
+
+    def __floordiv__(self, o):
+        b = self._of(o)
+        if b is None:
+            return NotImplemented
+        q = self._parts(b)[0]
+        if q is None:
+            raise decimal__DivisionByZero([decimal__DivisionByZero])
+        return q
+
+    def __rfloordiv__(self, o):
+        b = self._of(o)
+        return NotImplemented if b is None else b // self
+
+    def __mod__(self, o):
+        b = self._of(o)
+        if b is None:
+            return NotImplemented
+        r = self._parts(b)[1]
+        if r is None:
+            raise decimal__InvalidOperation([decimal__InvalidOperation])
+        return r
+
+    def __rmod__(self, o):
+        b = self._of(o)
+        return NotImplemented if b is None else b % self
+
+    def __divmod__(self, o):
+        return self // o, self % o
+
+    def __pow__(self, o, m=None):
+        b = self._of(o)
+        if b is None:
+            return NotImplemented
+        if m is not None:
+            return decimal__Decimal(pow(int(self), int(b), int(m)))
+        if self._k == "n" or b._k == "n":
+            return decimal___make(False, 0, 0, "n")
+        if not b._n:
+            if not self._n and not self._k:
+                raise decimal__InvalidOperation([decimal__InvalidOperation])
+            return decimal__Decimal(1)
+        if b == int(b):
+            n = int(b)
+            if not self._n and not self._k:
+                if n < 0:
+                    raise decimal__DivisionByZero([decimal__DivisionByZero])
+                return decimal___make(self._neg and n % 2 == 1, 0, self._e * n)
+            neg = self._neg and n % 2 == 1
+            if self._k:
+                return decimal___make(neg, 0, 0, "F" if n > 0 else "")
+            if n > 0 and len(str(self._n)) * n < 20000:
+                v = self._n ** n
+                e = self._e * n
+                return decimal___fix(neg, v, e)
+            if n < 0 and len(str(self._n)) * -n < 20000:
+                c = decimal___Now.ctx
+                x = decimal___make(neg, self._n ** -n, self._e * -n)
+                return decimal__Decimal(1) / x
+        if self._neg:
+            raise decimal__InvalidOperation([decimal__InvalidOperation])
+        c = decimal___Now.ctx
+        with decimal__localcontext() as t:
+            t.prec = c.prec + 15
+            r = (self.ln() * b).exp()
+        r = +r
+        if r == r.to_integral_value() and self == self.to_integral_value() and False:
+            r = r.normalize()
+        return r
+
+    def __rpow__(self, o):
+        b = self._of(o)
+        return NotImplemented if b is None else b ** self
+
+    def sqrt(self, context=None):
+        if self._k:
+            if self._k == "F" and self._neg:
+                raise decimal__InvalidOperation([decimal__InvalidOperation])
+            return self
+        if not self._n:
+            return decimal___make(self._neg, 0, self._e // 2)
+        if self._neg:
+            raise decimal__InvalidOperation([decimal__InvalidOperation])
+        prec = decimal___Now.ctx.prec + 1
+        want = self._e // 2
+        e = self._e // 2
+        n = self._n
+        if self._e & 1:
+            n *= 10
+            k = len(str(self._n)) // 2 + 1
+        else:
+            k = (len(str(n)) + 1) // 2
+        sh = prec - k
+        exact = True
+        if sh >= 0:
+            n *= 100 ** sh
+        else:
+            n, r = divmod(n, 100 ** -sh)
+            exact = not r
+        e -= sh
+        q = math.isqrt(n)
+        if exact and q * q == n:
+            if sh >= 0:
+                q //= 10 ** sh
+            else:
+                q *= 10 ** -sh
+            e += sh
+        elif q % 5 == 0:
+            q += 1
+        keep = decimal___Now.ctx.rounding
+        decimal___Now.ctx.rounding = "ROUND_HALF_EVEN"
+        r = decimal___fix(False, q, e)
+        decimal___Now.ctx.rounding = keep
+        return r
+
+    def exp(self, context=None):
+        if self._k:
+            return self if self._k == "n" or not self._neg else decimal__Decimal(0)
+        if not self._n:
+            return decimal__Decimal(1)
+        p = decimal___Now.ctx.prec
+        w = p + 12
+        a, b = self.as_integer_ratio()
+        # e**x = (e**(x / 2**k)) ** (2**k)
+        k = max(0, abs(a).bit_length() - b.bit_length() + 1) + 8
+        one = 1 << (4 * w + 2 * k + 40)
+        x = a * one // (b << k)
+        s = t = one
+        i = 1
+        while t:
+            t = t * x // (one * i) if t >= 0 else -(-t * x // (one * i))
+            s += t
+            i += 1
+            if i > 10000:
+                break
+        for _ in range(k):
+            s = s * s // one
+        r = decimal___ratio(s, one, w)
+        return decimal___fix(False, r._n, r._e)
+
+    def ln(self, context=None):
+        if self._k == "n":
+            return self
+        if self._k:
+            return self
+        if not self._n:
+            return decimal___make(True, 0, 0, "F")
+        if self._neg:
+            raise decimal__InvalidOperation([decimal__InvalidOperation])
+        if self == 1:
+            return decimal__Decimal(0)
+        p = decimal___Now.ctx.prec
+        bits = 4 * (p + 12) + 40
+        one = 1 << bits
+        a, b = self.as_integer_ratio()
+        k = a.bit_length() - b.bit_length()
+        m = (a * one // b) >> k if k >= 0 else (a << -k) * one // b
+        v = decimal___atanhx(m - one, m + one, one)
+        r = 2 * v + k * 2 * decimal___atanhx(1, 3, one)
+        x = decimal___ratio(r, one, p + 10)
+        return decimal___fix(r < 0, x._n, x._e)
+
+    def log10(self, context=None):
+        if self._n and not self._k and not self._neg and str(self._n).rstrip("0") == "1":
+            return decimal__Decimal(self.adjusted())
+        with decimal__localcontext() as t:
+            t.prec += 10
+            r = self.ln() / decimal__Decimal(10).ln()
+        return +r
+
+    def quantize(self, exp, rounding=None, context=None):
+        x = decimal__Decimal(exp) if not isinstance(exp, decimal__Decimal) else exp
+        if self._k or x._k:
+            if self._k == "n" or x._k == "n":
+                return decimal___make(False, 0, 0, "n")
+            if self._k and x._k:
+                return self
+            raise decimal__InvalidOperation([decimal__InvalidOperation])
+        r = self._to(x._e, rounding or decimal___Now.ctx.rounding)
+        if len(str(r._n)) > decimal___Now.ctx.prec:
+            raise decimal__InvalidOperation([decimal__InvalidOperation])
+        return r
+
+    def _to(self, e, mode):
+        if self._e >= e:
+            return decimal___make(self._neg, self._n * 10 ** (self._e - e), e)
+        return decimal___make(self._neg, decimal___cut(self._n, e - self._e, mode, self._neg), e)
+
+    def to_integral_value(self, rounding=None, context=None):
+        return self if self._k or self._e >= 0 else self._to(0, rounding or decimal___Now.ctx.rounding)
+
+    to_integral = to_integral_value
+    to_integral_exact = to_integral_value
+
+    def normalize(self, context=None):
+        if self._k:
+            return self
+        d = +self
+        if not d._n:
+            return decimal___make(self._neg, 0, 0)
+        n, e = d._n, d._e
+        while n % 10 == 0:
+            n //= 10
+            e += 1
+        return decimal___make(self._neg, n, e)
+
+    def copy_abs(self):
+        return decimal___make(False, self._n, self._e, self._k)
+
+    def copy_negate(self):
+        return decimal___make(not self._neg, self._n, self._e, self._k)
+
+    def copy_sign(self, o):
+        return decimal___make(o._neg, self._n, self._e, self._k)
+
+    def scaleb(self, k):
+        return decimal___make(self._neg, self._n, self._e + int(k))
+
+    def fma(self, a, b):
+        x = decimal__Decimal(a)
+        return decimal___make(self._neg != x._neg, self._n * x._n, self._e + x._e) + b
+
+    def max(self, o):
+        return +(self if self >= o else decimal__Decimal(o))
+
+    def min(self, o):
+        return +(self if self <= o else decimal__Decimal(o))
+
+    def compare(self, o):
+        return decimal__Decimal(-1 if self < o else 1 if self > o else 0)
+
+    def same_quantum(self, o):
+        return self._e == o._e
+
+    def __bool__(self):
+        return bool(self._k) or self._n != 0
+
+    def __int__(self):
+        if self._k:
+            raise (ValueError if self._k == "n" else OverflowError)("cannot convert " + ("NaN" if self._k == "n" else "Infinity") + " to integer")
+        v = self._n * 10 ** self._e if self._e >= 0 else self._n // 10 ** -self._e
+        return -v if self._neg else v
+
+    def __trunc__(self):
+        return int(self)
+
+    def __float__(self):
+        return float(str(self))
+
+    def __floor__(self):
+        return int(self._to(0, "ROUND_FLOOR")) if self._e < 0 else int(self)
+
+    def __ceil__(self):
+        return int(self._to(0, "ROUND_CEILING")) if self._e < 0 else int(self)
+
+    def __round__(self, n=None):
+        if n is None:
+            return int(self._to(0, "ROUND_HALF_EVEN")) if self._e < 0 else int(self)
+        return self.quantize(decimal___make(False, 1, -n), "ROUND_HALF_EVEN")
+
+    def _pair(self, o, eq=False):
+        if isinstance(o, float):
+            o = decimal__Decimal(o)
+        elif isinstance(o, fractions__Fraction):
+            a, b = self.as_integer_ratio()
+            return a * o.denominator, o.numerator * b
+        b = self._of(o)
+        if b is None:
+            return None
+        if self._k or b._k:
+            if self._k == "n" or b._k == "n":
+                if not eq:
+                    raise decimal__InvalidOperation([decimal__InvalidOperation])
+                return 0, 1
+            v = lambda d: 0 if not d._k else -1 if d._neg else 1
+            return v(self), v(b)
+        e = min(self._e, b._e)
+        return self._s() * 10 ** (self._e - e), b._s() * 10 ** (b._e - e)
+
+    def __eq__(self, o):
+        c = self._pair(o, True)
+        return NotImplemented if c is None else c[0] == c[1]
+
+    def __lt__(self, o):
+        c = self._pair(o)
+        return NotImplemented if c is None else c[0] < c[1]
+
+    def __le__(self, o):
+        c = self._pair(o)
+        return NotImplemented if c is None else c[0] <= c[1]
+
+    def __gt__(self, o):
+        c = self._pair(o)
+        return NotImplemented if c is None else c[0] > c[1]
+
+    def __ge__(self, o):
+        c = self._pair(o)
+        return NotImplemented if c is None else c[0] >= c[1]
+
+    def __hash__(self):
+        if self._k:
+            return hash(self._k)
+        n, d = self.as_integer_ratio()
+        if d == 1:
+            return hash(n)
+        f = n / d
+        return hash(f) if f.as_integer_ratio() == (n, d) else hash((n, d))
+
+    def __format__(self, spec):
+        m = re.fullmatch(r"(?:(.)?([<>=^]))?([-+ ])?(z)?(#)?(0)?(\d+)?([,_])?(?:\.(\d+))?([eEfFgGn%])?", spec, re.DOTALL)
+        if not m:
+            raise ValueError("invalid format string")
+        fill, align, sign, _, _, zero, width, comma, prec, ty = m.groups()
+        if self._k:
+            t = "NaN" if self._k == "n" else "Infinity"
+        else:
+            d = self
+            if ty == "%":
+                d = decimal___make(d._neg, d._n, d._e + 2)
+            mode = decimal___Now.ctx.rounding
+            if prec is not None:
+                p = int(prec)
+                if ty in ("f", "F", "%"):
+                    d = d._to(-p, mode)
+                elif ty in ("e", "E"):
+                    k = len(str(d._n)) - p - 1
+                    if d._n and k > 0:
+                        d = d._to(d._e + k, mode)
+                        if len(str(d._n)) > p + 1:
+                            d = decimal___make(d._neg, d._n // 10, d._e + 1)
+                else:
+                    k = len(str(d._n)) - (p or 1)
+                    if k > 0:
+                        d = d._to(d._e + k, mode)
+            digits = str(d._n)
+            left = d._e + len(digits)
+            if ty in ("f", "F", "%"):
+                if d._e > 0:
+                    digits = digits + "0" * d._e
+                    left = len(digits)
+                dot = left
+            elif ty in ("e", "E"):
+                dot = 1 if d._n or prec is None else 1 - (int(prec) if prec else 0)
+                if d._n and prec is not None:
+                    digits += "0" * (int(prec) + 1 - len(digits))
+                    left = d.adjusted() + 1
+            elif d._e <= 0 and left > -6:
+                dot = left
+            else:
+                dot = 1
+            if dot <= 0:
+                a, b = "0", "0" * -dot + digits
+            elif dot >= len(digits):
+                a, b = digits + "0" * (dot - len(digits)), ""
+            else:
+                a, b = digits[:dot], digits[dot:]
+            t = a
+            if comma:
+                a = f"{int(a):{comma}}"
+                t = a
+            if b:
+                t += "." + b
+            if left != dot or ty in ("e", "E"):
+                t += ("E" if ty in (None, "E", "G") else "e") + f"{left - dot:+d}"
+            if ty == "%":
+                t += "%"
+        s = "-" if self._neg else sign if sign in ("+", " ") else ""
+        w = int(width or 0)
+        if zero and not align:
+            fill, align = "0", "="
+            if comma and not self._k:
+                while len(s + t) < w:
+                    a, _, b = t.partition(".")
+                    raw = "0" + a.replace(comma, "")
+                    n = f"{'1' + raw}"
+                    g = []
+                    while len(raw) > 3:
+                        g.insert(0, raw[-3:])
+                        raw = raw[:-3]
+                    g.insert(0, raw)
+                    n = comma.join(g) + ("." + b if b else "")
+                    if len(s + n) > w and len(raw) == 1 and len(s + n) > w + 1:
+                        break
+                    t = n
+        fill = fill or " "
+        align = align or ">"
+        gap = max(0, w - len(s) - len(t))
+        if align == "=":
+            return s + fill * gap + t
+        if align == "<":
+            return s + t + fill * gap
+        if align == ">":
+            return fill * gap + s + t
+        return fill * (gap // 2) + s + t + fill * (gap - gap // 2)
+
+def decimal___atanhx(p, q, one):
+    # one * atanh(p / q)
+    x = p * one // q
+    x2 = x * x // one
+    s = t = x
+    i = 3
+    while t:
+        t = t * x2 // one if t > 0 else -(-t * x2 // one)
+        s += t // i if t > 0 else -(-t // i)
+        i += 2
+    return s

@@ -1,0 +1,141 @@
+class calendar__IllegalMonthError(ValueError):
+    pass
+
+class calendar___State:
+    first = 0
+
+def calendar___const_month_name():
+    return list(datetime___Names.months)
+
+def calendar___const_month_abbr():
+    return [m[:3] for m in datetime___Names.months]
+
+def calendar___const_day_name():
+    return list(datetime___Names.days)
+
+def calendar___const_day_abbr():
+    return [d[:3] for d in datetime___Names.days]
+
+def calendar___const_MONDAY():
+    return 0
+
+def calendar___const_TUESDAY():
+    return 1
+
+def calendar___const_WEDNESDAY():
+    return 2
+
+def calendar___const_THURSDAY():
+    return 3
+
+def calendar___const_FRIDAY():
+    return 4
+
+def calendar___const_SATURDAY():
+    return 5
+
+def calendar___const_SUNDAY():
+    return 6
+
+def calendar__isleap(y):
+    return datetime___leap(y)
+
+def calendar__leapdays(a, b):
+    a -= 1
+    b -= 1
+    return b // 4 - a // 4 - (b // 100 - a // 100) + (b // 400 - a // 400)
+
+def calendar__weekday(y, m, d):
+    datetime___check(y, m, d)
+    return (datetime___ord(y, m, d) + 6) % 7
+
+def calendar__monthrange(y, m):
+    if not 1 <= m <= 12:
+        raise calendar__IllegalMonthError(f"bad month number {m}; must be 1-12")
+    return (datetime___ord(y, m, 1) + 6) % 7, datetime___dim(y, m)
+
+def calendar__setfirstweekday(d):
+    calendar___State.first = d
+
+def calendar__firstweekday():
+    return calendar___State.first
+
+def calendar__timegm(t):
+    return (datetime___ord(t[0], t[1], t[2]) - 719163) * 86400 + t[3] * 3600 + t[4] * 60 + t[5]
+
+class calendar__Calendar:
+    def __init__(self, firstweekday=0):
+        self.firstweekday = firstweekday
+
+    def iterweekdays(self):
+        for i in range(7):
+            yield (self.firstweekday + i) % 7
+
+    def monthdayscalendar(self, y, m):
+        d, n = calendar__monthrange(y, m)
+        days = [0] * ((d - self.firstweekday) % 7) + list(range(1, n + 1))
+        days += [0] * (-len(days) % 7)
+        return [days[i:i + 7] for i in range(0, len(days), 7)]
+
+    def itermonthdays(self, y, m):
+        for w in self.monthdayscalendar(y, m):
+            yield from w
+
+    def monthdays2calendar(self, y, m):
+        return [[(d, (self.firstweekday + i) % 7) for i, d in enumerate(w)] for w in self.monthdayscalendar(y, m)]
+
+    def itermonthdays2(self, y, m):
+        for w in self.monthdays2calendar(y, m):
+            yield from w
+
+    def itermonthdates(self, y, m):
+        w = self.monthdayscalendar(y, m)
+        first = datetime__date(y, m, 1) - datetime__timedelta(w[0].index(1))
+        for i in range(7 * len(w)):
+            yield first + datetime__timedelta(i)
+
+    def monthdatescalendar(self, y, m):
+        d = list(self.itermonthdates(y, m))
+        return [d[i:i + 7] for i in range(0, len(d), 7)]
+
+class calendar__TextCalendar(calendar__Calendar):
+    def _month(self, y, m, w, year):
+        n = 7 * (w + 1) - 1
+        t = datetime___Names.months[m] + (f" {y}" if year else "")
+        out = [t.center(n).rstrip()]
+        names = datetime___Names.days
+        out.append(" ".join([(names[d] if w >= 9 else names[d][:3])[:w].center(w) for d in self.iterweekdays()]).rstrip())
+        for k in self.monthdayscalendar(y, m):
+            out.append(" ".join([("%2i" % d if d else "").center(w) for d in k]).rstrip())
+        return out
+
+    def formatmonth(self, y, m, w=0, l=0):
+        l = max(1, l)
+        return "".join([x + "\n" * l for x in self._month(y, m, max(2, w), True)])
+
+    def prmonth(self, y, m, w=0, l=0):
+        print(self.formatmonth(y, m, w, l), end="")
+
+    def formatyear(self, y, w=2, l=1, c=6, m=3):
+        w, l, c = max(2, w), max(1, l), max(2, c)
+        n = 7 * (w + 1) - 1
+        gap = " " * c
+        out = [str(y).center(n * m + c * (m - 1)).rstrip(), "\n" * l]
+        for i in range(1, 13, m):
+            ms = [self._month(y, k, w, False) for k in range(i, min(i + m, 13))]
+            out.append("\n" * l)
+            for r in range(max([len(x) for x in ms])):
+                out.append(gap.join([(x[r] if r < len(x) else "").center(n) if r == 0 else (x[r] if r < len(x) else "").ljust(n) for x in ms]).rstrip() + "\n" * l)
+        return "".join(out)
+
+def calendar__monthcalendar(y, m):
+    return calendar__Calendar(calendar___State.first).monthdayscalendar(y, m)
+
+def calendar__month(y, m, w=0, l=0):
+    return calendar__TextCalendar(calendar___State.first).formatmonth(y, m, w, l)
+
+def calendar__prmonth(y, m, w=0, l=0):
+    calendar__TextCalendar(calendar___State.first).prmonth(y, m, w, l)
+
+def calendar__calendar(y, w=2, l=1, c=6, m=3):
+    return calendar__TextCalendar(calendar___State.first).formatyear(y, w, l, c, m)

@@ -63,3 +63,23 @@ def heapq__nsmallest(n, xs, key=None):
 
 def heapq__nlargest(n, xs, key=None):
     return sorted(xs, key=key, reverse=True)[:max(n, 0)]
+
+def heapq__merge(*its, key=None, reverse=False):
+    h = []
+    for i, it in enumerate(its):
+        it = iter(it)
+        for x in it:
+            h.append([x if key is None else key(x), i, x, it])
+            break
+    while h:
+        best = h[0]
+        for e in h:
+            if best[0] < e[0] if reverse else e[0] < best[0]:
+                best = e
+        yield best[2]
+        for x in best[3]:
+            best[0] = x if key is None else key(x)
+            best[2] = x
+            break
+        else:
+            h.remove(best)

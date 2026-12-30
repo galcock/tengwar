@@ -1,0 +1,274 @@
+class fractions__Fraction:
+    __slots__ = ("numerator", "denominator")
+
+    def __init__(self, numerator=0, denominator=None):
+        n, d = numerator, 1 if denominator is None else denominator
+        if denominator is None:
+            if isinstance(n, int):
+                n = int(n)
+            elif isinstance(n, str):
+                m = re.fullmatch(r"\s*([-+]?)(?=\d|\.\d)(\d*|\d+(?:_\d+)*)(?:/(\d+(?:_\d+)*)|(?:\.(\d*))?(?:[eE]([-+]?\d+))?)\s*", n)
+                if not m:
+                    raise ValueError(f"Invalid literal for Fraction: {n!r}")
+                sign, a, b, dec, e = m[1], m[2] or "0", m[3], m[4], m[5]
+                n = int(a)
+                if b:
+                    d = int(b)
+                else:
+                    if dec:
+                        d = 10 ** len(dec)
+                        n = n * d + int(dec)
+                    if e:
+                        e = int(e)
+                        if e >= 0:
+                            n *= 10 ** e
+                        else:
+                            d *= 10 ** -e
+                if sign == "-":
+                    n = -n
+            elif hasattr(n, "as_integer_ratio"):
+                n, d = n.as_integer_ratio()
+            else:
+                raise TypeError("argument should be a string or a Rational instance or have the as_integer_ratio() method")
+        else:
+            if isinstance(n, fractions__Fraction) or isinstance(d, fractions__Fraction):
+                a, b = fractions__Fraction(n), fractions__Fraction(d)
+                n, d = a.numerator * b.denominator, a.denominator * b.numerator
+            elif not isinstance(n, int) or not isinstance(d, int):
+                raise TypeError("both arguments should be Rational instances")
+        if d == 0:
+            raise ZeroDivisionError(f"Fraction({n}, 0)")
+        g = math.gcd(n, d)
+        if d < 0:
+            g = -g
+        self.numerator = n // g
+        self.denominator = d // g
+
+    @classmethod
+    def from_float(cls, f):
+        return cls(*f.as_integer_ratio())
+
+    @classmethod
+    def from_decimal(cls, d):
+        return cls(*d.as_integer_ratio())
+
+    def is_integer(self):
+        return self.denominator == 1
+
+    def as_integer_ratio(self):
+        return self.numerator, self.denominator
+
+    def limit_denominator(self, max_denominator=1000000):
+        if max_denominator < 1:
+            raise ValueError("max_denominator should be at least 1")
+        if self.denominator <= max_denominator:
+            return fractions__Fraction(self)
+        p0, q0, p1, q1 = 0, 1, 1, 0
+        n, d = self.numerator, self.denominator
+        while True:
+            a = n // d
+            q2 = q0 + a * q1
+            if q2 > max_denominator:
+                break
+            p0, q0, p1, q1 = p1, q1, p0 + a * p1, q2
+            n, d = d, n - a * d
+        k = (max_denominator - q0) // q1
+        if 2 * d * (q0 + k * q1) <= self.denominator:
+            return fractions__Fraction(p1, q1)
+        return fractions__Fraction(p0 + k * p1, q0 + k * q1)
+
+    def __repr__(self):
+        return f"Fraction({self.numerator}, {self.denominator})"
+
+    def __str__(self):
+        return str(self.numerator) if self.denominator == 1 else f"{self.numerator}/{self.denominator}"
+
+    def __format__(self, spec):
+        if not spec:
+            return str(self)
+        if spec[-1] in "eEfFgG%":
+            if spec[-1] in "fF" or spec[-1] == "%":
+                x = decimal___ratio(self.numerator, self.denominator, 400)
+                return format(x, spec)
+            return format(float(self), spec)
+        return format(str(self), spec if spec[0] in "<>^" or len(spec) > 1 and spec[1] in "<>^" else ">" + spec)
+
+    def _of(self, o):
+        if isinstance(o, fractions__Fraction):
+            return o
+        if isinstance(o, int):
+            return fractions__Fraction(o)
+        return None
+
+    def __add__(self, o):
+        if isinstance(o, float):
+            return float(self) + o
+        b = self._of(o)
+        if b is None:
+            return NotImplemented
+        return fractions__Fraction(self.numerator * b.denominator + b.numerator * self.denominator, self.denominator * b.denominator)
+
+    def __radd__(self, o):
+        return self.__add__(o)
+
+    def __sub__(self, o):
+        if isinstance(o, float):
+            return float(self) - o
+        b = self._of(o)
+        if b is None:
+            return NotImplemented
+        return fractions__Fraction(self.numerator * b.denominator - b.numerator * self.denominator, self.denominator * b.denominator)
+
+    def __rsub__(self, o):
+        if isinstance(o, float):
+            return o - float(self)
+        b = self._of(o)
+        return NotImplemented if b is None else b - self
+
+    def __mul__(self, o):
+        if isinstance(o, float):
+            return float(self) * o
+        b = self._of(o)
+        if b is None:
+            return NotImplemented
+        return fractions__Fraction(self.numerator * b.numerator, self.denominator * b.denominator)
+
+    def __rmul__(self, o):
+        return self.__mul__(o)
+
+    def __truediv__(self, o):
+        if isinstance(o, float):
+            return float(self) / o
+        b = self._of(o)
+        if b is None:
+            return NotImplemented
+        return fractions__Fraction(self.numerator * b.denominator, self.denominator * b.numerator)
+
+    def __rtruediv__(self, o):
+        if isinstance(o, float):
+            return o / float(self)
+        b = self._of(o)
+        return NotImplemented if b is None else b / self
+
+    def __floordiv__(self, o):
+        if isinstance(o, float):
+            return float(self) // o
+        b = self._of(o)
+        if b is None:
+            return NotImplemented
+        return (self.numerator * b.denominator) // (self.denominator * b.numerator)
+
+    def __rfloordiv__(self, o):
+        b = self._of(o)
+        return NotImplemented if b is None else b // self
+
+    def __mod__(self, o):
+        if isinstance(o, float):
+            return float(self) % o
+        b = self._of(o)
+        if b is None:
+            return NotImplemented
+        return self - b * (self // b)
+
+    def __rmod__(self, o):
+        b = self._of(o)
+        return NotImplemented if b is None else b % self
+
+    def __divmod__(self, o):
+        return self // o, self % o
+
+    def __pow__(self, e):
+        if isinstance(e, fractions__Fraction):
+            if e.denominator != 1:
+                return float(self) ** float(e)
+            e = e.numerator
+        if isinstance(e, int):
+            if e >= 0:
+                return fractions__Fraction(self.numerator ** e, self.denominator ** e)
+            if self.numerator == 0:
+                raise ZeroDivisionError(f"Fraction({self.denominator ** -e}, 0)")
+            return fractions__Fraction(self.denominator ** -e, self.numerator ** -e)
+        if isinstance(e, float):
+            return float(self) ** e
+        return NotImplemented
+
+    def __rpow__(self, o):
+        if self.denominator == 1 and self.numerator >= 0:
+            return o ** self.numerator
+        return o ** float(self)
+
+    def __neg__(self):
+        return fractions__Fraction(-self.numerator, self.denominator)
+
+    def __pos__(self):
+        return self
+
+    def __abs__(self):
+        return fractions__Fraction(abs(self.numerator), self.denominator)
+
+    def __bool__(self):
+        return self.numerator != 0
+
+    def __float__(self):
+        return self.numerator / self.denominator
+
+    def __int__(self):
+        return self.__trunc__()
+
+    def __trunc__(self):
+        return -(-self.numerator // self.denominator) if self.numerator < 0 else self.numerator // self.denominator
+
+    def __floor__(self):
+        return self.numerator // self.denominator
+
+    def __ceil__(self):
+        return -(-self.numerator // self.denominator)
+
+    def __round__(self, n=None):
+        if n is None:
+            q, r = divmod(self.numerator, self.denominator)
+            if r * 2 > self.denominator or r * 2 == self.denominator and q % 2:
+                q += 1
+            return q
+        s = 10 ** abs(n)
+        if n > 0:
+            return fractions__Fraction(round(self * s), s)
+        return fractions__Fraction(round(self / s) * s)
+
+    def _cmp(self, o):
+        if isinstance(o, float):
+            return float(self), o
+        b = self._of(o)
+        if b is None:
+            return None
+        return self.numerator * b.denominator, b.numerator * self.denominator
+
+    def __eq__(self, o):
+        if isinstance(o, float) and o.is_integer():
+            o = int(o)
+        elif isinstance(o, float):
+            return self.as_integer_ratio() == o.as_integer_ratio() if math.isfinite(o) else False
+        c = self._cmp(o)
+        return NotImplemented if c is None else c[0] == c[1]
+
+    def __lt__(self, o):
+        c = self._cmp(o)
+        return NotImplemented if c is None else c[0] < c[1]
+
+    def __le__(self, o):
+        c = self._cmp(o)
+        return NotImplemented if c is None else c[0] <= c[1]
+
+    def __gt__(self, o):
+        c = self._cmp(o)
+        return NotImplemented if c is None else c[0] > c[1]
+
+    def __ge__(self, o):
+        c = self._cmp(o)
+        return NotImplemented if c is None else c[0] >= c[1]
+
+    def __hash__(self):
+        if self.denominator == 1:
+            return hash(self.numerator)
+        f = self.numerator / self.denominator
+        return hash(f) if f.as_integer_ratio() == (self.numerator, self.denominator) else hash((self.numerator, self.denominator))

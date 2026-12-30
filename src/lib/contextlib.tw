@@ -1,0 +1,158 @@
+class contextlib___Made:
+    def __init__(self, func, a, k):
+        self.func, self.a, self.k = func, a, k
+        self.gen = func(*a, **k)
+
+    def __call__(self, f):
+        me = self
+
+        @functools.wraps(f)
+        def inner(*a, **k):
+            with contextlib___Made(me.func, me.a, me.k):
+                return f(*a, **k)
+
+        return inner
+
+    def __enter__(self):
+        try:
+            return next(self.gen)
+        except StopIteration:
+            raise RuntimeError("generator didn't yield") from None
+
+    def __exit__(self, kind, exc, tb):
+        if kind is None:
+            try:
+                next(self.gen)
+            except StopIteration:
+                return False
+            raise RuntimeError("generator didn't stop")
+        try:
+            self.gen.throw(exc)
+        except StopIteration as e:
+            return e is not exc
+        except BaseException as e:
+            if e is exc:
+                return False
+            if isinstance(exc, StopIteration) and isinstance(e, RuntimeError) and e.__cause__ is exc:
+                return False
+            raise
+        raise RuntimeError("generator didn't stop after throw()")
+
+def contextlib__contextmanager(func):
+    @functools.wraps(func)
+    def made(*a, **k):
+        return contextlib___Made(func, a, k)
+
+    return made
+
+class contextlib__suppress:
+    def __init__(self, *kinds):
+        self.kinds = kinds
+
+    def __enter__(self):
+        return None
+
+    def __exit__(self, kind, exc, tb):
+        return kind is not None and issubclass(kind, self.kinds)
+
+class contextlib__closing:
+    def __init__(self, thing):
+        self.thing = thing
+
+    def __enter__(self):
+        return self.thing
+
+    def __exit__(self, *a):
+        self.thing.close()
+
+class contextlib__nullcontext:
+    def __init__(self, enter_result=None):
+        self.enter_result = enter_result
+
+    def __enter__(self):
+        return self.enter_result
+
+    def __exit__(self, *a):
+        return None
+
+class contextlib__redirect_stdout:
+    def __init__(self, target):
+        self.target = target
+        self.old = []
+
+    def __enter__(self):
+        self.old.append(sys._redirect("stdout", self.target))
+        return self.target
+
+    def __exit__(self, *a):
+        sys._redirect("stdout", self.old.pop())
+
+class contextlib__redirect_stderr:
+    def __init__(self, target):
+        self.target = target
+        self.old = []
+
+    def __enter__(self):
+        self.old.append(sys._redirect("stderr", self.target))
+        return self.target
+
+    def __exit__(self, *a):
+        sys._redirect("stderr", self.old.pop())
+
+class contextlib__ContextDecorator:
+    def __call__(self, f):
+        @functools.wraps(f)
+        def inner(*a, **k):
+            with self:
+                return f(*a, **k)
+
+        return inner
+
+class contextlib__AbstractContextManager:
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return None
+
+class contextlib__ExitStack:
+    def __init__(self):
+        self.todo = []
+
+    def enter_context(self, cm):
+        r = cm.__enter__()
+        self.todo.append(cm.__exit__)
+        return r
+
+    def push(self, x):
+        self.todo.append(x.__exit__ if hasattr(x, "__exit__") else x)
+        return x
+
+    def callback(self, f, *a, **k):
+        self.todo.append(lambda *e: f(*a, **k) and False)
+        return f
+
+    def pop_all(self):
+        n = type(self)()
+        n.todo, self.todo = self.todo, []
+        return n
+
+    def close(self):
+        self.__exit__(None, None, None)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, kind, exc, tb):
+        had = kind is not None
+        while self.todo:
+            f = self.todo.pop()
+            try:
+                if f(kind, exc, tb):
+                    kind = exc = tb = None
+            except BaseException as e:
+                kind, exc, tb = type(e), e, None
+                new = True
+        if exc is not None and not had:
+            raise exc
+        return had and exc is None

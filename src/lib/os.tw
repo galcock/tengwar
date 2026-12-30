@@ -1,0 +1,16 @@
+def os__walk(top, topdown=True):
+    names = sorted(os.listdir(top))
+    dirs = [n for n in names if os.path.isdir(os.path.join(top, n))]
+    files = [n for n in names if not os.path.isdir(os.path.join(top, n))]
+    if topdown:
+        yield top, dirs, files
+    for d in dirs:
+        yield from os__walk(os.path.join(top, d), topdown)
+    if not topdown:
+        yield top, dirs, files
+
+def os__fspath(p):
+    return p if isinstance(p, (str, bytes)) else p.__fspath__()
+
+class os__PathLike:
+    pass

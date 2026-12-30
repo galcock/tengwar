@@ -1,0 +1,213 @@
+class collections__ChainMap:
+    def __init__(self, *maps):
+        self.maps = list(maps) or [{}]
+
+    def __getitem__(self, k):
+        for m in self.maps:
+            if k in m:
+                return m[k]
+        raise KeyError(k)
+
+    def get(self, k, default=None):
+        return self[k] if k in self else default
+
+    def __contains__(self, k):
+        return any(k in m for m in self.maps)
+
+    def _all(self):
+        d = {}
+        for m in reversed(self.maps):
+            d.update(dict.fromkeys(m))
+        return d
+
+    def __iter__(self):
+        return iter(self._all())
+
+    def __len__(self):
+        return len(self._all())
+
+    def __bool__(self):
+        return any(self.maps)
+
+    def keys(self):
+        return list(self._all())
+
+    def values(self):
+        return [self[k] for k in self]
+
+    def items(self):
+        return [(k, self[k]) for k in self]
+
+    def new_child(self, m=None):
+        return collections__ChainMap({} if m is None else m, *self.maps)
+
+    @property
+    def parents(self):
+        return collections__ChainMap(*self.maps[1:])
+
+    def __setitem__(self, k, v):
+        self.maps[0][k] = v
+
+    def __delitem__(self, k):
+        if k not in self.maps[0]:
+            raise KeyError(f"Key not found in the first mapping: {k!r}")
+        del self.maps[0][k]
+
+    def pop(self, k, *d):
+        return self.maps[0].pop(k, *d)
+
+    def update(self, *a, **k):
+        self.maps[0].update(*a, **k)
+
+    def setdefault(self, k, v=None):
+        if k not in self:
+            self[k] = v
+        return self[k]
+
+    def __eq__(self, o):
+        return dict(self.items()) == (dict(o.items()) if isinstance(o, collections__ChainMap) else o)
+
+    def __repr__(self):
+        return f"ChainMap({', '.join([repr(m) for m in self.maps])})"
+
+class collections__UserDict:
+    def __init__(self, d=None, **k):
+        self.data = {}
+        if d is not None:
+            self.update(d)
+        if k:
+            self.update(k)
+
+    def __len__(self):
+        return len(self.data)
+
+    def __getitem__(self, k):
+        if k in self.data:
+            return self.data[k]
+        if hasattr(self, "__missing__"):
+            return self.__missing__(k)
+        raise KeyError(k)
+
+    def __setitem__(self, k, v):
+        self.data[k] = v
+
+    def __delitem__(self, k):
+        del self.data[k]
+
+    def __iter__(self):
+        return iter(self.data)
+
+    def __contains__(self, k):
+        return k in self.data
+
+    def get(self, k, default=None):
+        return self[k] if k in self else default
+
+    def keys(self):
+        return self.data.keys()
+
+    def values(self):
+        return [self[k] for k in self]
+
+    def items(self):
+        return [(k, self[k]) for k in self]
+
+    def update(self, d=None, **k):
+        for a, b in list(dict(d).items() if d is not None else []) + list(k.items()):
+            self[a] = b
+
+    def pop(self, k, *d):
+        if k in self:
+            v = self[k]
+            del self[k]
+            return v
+        if d:
+            return d[0]
+        raise KeyError(k)
+
+    def setdefault(self, k, v=None):
+        if k not in self:
+            self[k] = v
+        return self[k]
+
+    def clear(self):
+        self.data.clear()
+
+    def copy(self):
+        return type(self)(self.data)
+
+    def __eq__(self, o):
+        return self.data == (o.data if isinstance(o, collections__UserDict) else o)
+
+    def __repr__(self):
+        return repr(self.data)
+
+class collections__UserList:
+    def __init__(self, xs=None):
+        self.data = list(xs) if xs is not None else []
+
+    def __len__(self):
+        return len(self.data)
+
+    def __getitem__(self, i):
+        return type(self)(self.data[i]) if isinstance(i, slice) else self.data[i]
+
+    def __setitem__(self, i, v):
+        self.data[i] = v
+
+    def __delitem__(self, i):
+        del self.data[i]
+
+    def __iter__(self):
+        return iter(self.data)
+
+    def __contains__(self, x):
+        return x in self.data
+
+    def append(self, x):
+        self.data.append(x)
+
+    def extend(self, xs):
+        self.data.extend(xs)
+
+    def insert(self, i, x):
+        self.data.insert(i, x)
+
+    def pop(self, i=-1):
+        return self.data.pop(i)
+
+    def remove(self, x):
+        self.data.remove(x)
+
+    def index(self, x, *a):
+        return self.data.index(x, *a)
+
+    def count(self, x):
+        return self.data.count(x)
+
+    def sort(self, *, key=None, reverse=False):
+        self.data.sort(key=key, reverse=reverse)
+
+    def reverse(self):
+        self.data.reverse()
+
+    def clear(self):
+        self.data.clear()
+
+    def copy(self):
+        return type(self)(self.data)
+
+    def __add__(self, o):
+        return type(self)(self.data + list(o))
+
+    def __mul__(self, n):
+        return type(self)(self.data * n)
+
+    def __eq__(self, o):
+        return self.data == (o.data if isinstance(o, collections__UserList) else o)
+
+    def __lt__(self, o):
+        return self.data < (o.data if isinstance(o, collections__UserList) else o)
+
+    def __repr__(self):
+        return repr(self.data)

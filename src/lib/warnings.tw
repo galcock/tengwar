@@ -1,0 +1,43 @@
+class warnings___State:
+    mode = "default"
+    seen = set()
+    log = []
+
+def warnings__warn(message, category=None, stacklevel=1, source=None):
+    c = type(message) if isinstance(message, Warning) else category or UserWarning
+    if warnings___State.log:
+        warnings___State.log[-1].append(types__SimpleNamespace(message=message if isinstance(message, Warning) else c(message), category=c))
+        return
+    if warnings___State.mode == "ignore":
+        return
+    if warnings___State.mode == "error":
+        raise message if isinstance(message, Warning) else c(message)
+    key = (str(message), c)
+    if warnings___State.mode != "always" and key in warnings___State.seen:
+        return
+    warnings___State.seen.add(key)
+    sys.stderr.write(f"{c.__name__}: {message}\n")
+
+def warnings__simplefilter(action, category=None, lineno=0, append=False):
+    warnings___State.mode = action
+
+def warnings__filterwarnings(action, message="", category=None, module="", lineno=0, append=False):
+    warnings___State.mode = action
+
+def warnings__resetwarnings():
+    warnings___State.mode = "default"
+
+class warnings__catch_warnings:
+    def __init__(self, *, record=False, **kw):
+        self.record = record
+
+    def __enter__(self):
+        self.mode = warnings___State.mode
+        if self.record:
+            warnings___State.log.append([])
+            return warnings___State.log[-1]
+
+    def __exit__(self, *a):
+        warnings___State.mode = self.mode
+        if self.record:
+            warnings___State.log.pop()

@@ -12,6 +12,8 @@ pub struct Parser<'a> {
     base: u32,
     next_id: &'a Cell<u32>,
     yields: Vec<bool>,
+    /// `yield`s found inside the current statement, to run just before it.
+    hoist: Vec<Stmt>,
 }
 
 type R<T> = Result<T, ()>;
@@ -37,7 +39,7 @@ pub fn parse(src: &str, base: u32, next_id: &Cell<u32>) -> (Vec<Stmt>, Vec<Diag>
             e.span.e += base;
         }
     }
-    let mut p = Parser { src, t, p: 0, diags, base, next_id, yields: vec![false] };
+    let mut p = Parser { src, t, p: 0, diags, base, next_id, yields: vec![false], hoist: vec![] };
     let mut out = vec![];
     while !p.is(&Tok::Eof) {
         if p.is(&Tok::Indent) {
@@ -95,7 +97,7 @@ impl<'a> Parser<'a> {
             Tok::Indent => "indent".into(),
             Tok::Dedent => "end of block".into(),
             Tok::Eof => "end of file".into(),
-            Tok::Str(_) | Tok::FStr(_) => "string".into(),
+            Tok::Str(_) | Tok::FStr(_) | Tok::Bytes(_) => "string".into(),
             _ => "number".into(),
         }
     }
@@ -173,7 +175,13 @@ impl<'a> Parser<'a> {
 
     fn stmt_into(&mut self, out: &mut Vec<Stmt>) {
         let start = self.p;
-        if self.stmt(out).is_err() {
+        let at = out.len();
+        let r = self.stmt(out);
+        if !self.hoist.is_empty() {
+            let h = std::mem::take(&mut self.hoist);
+            out.splice(at.min(out.len())..at.min(out.len()), h);
+        }
+        if r.is_err() {
             if self.p == start {
                 self.p += 1;
             }
@@ -182,6 +190,12 @@ impl<'a> Parser<'a> {
     }
 
     fn block(&mut self) -> R<Vec<Stmt>> {
+        let h = std::mem::take(&mut self.hoist);
+        let r = self.block_body();
+        self.hoist = h;
+        r
+    }
+    fn block_body(&mut self) -> R<Vec<Stmt>> {
         self.expect(":")?;
         let mut out = vec![];
         if !self.is(&Tok::Newline) {
@@ -219,6 +233,7 @@ impl<'a> Parser<'a> {
     fn simple_line(&mut self, out: &mut Vec<Stmt>) -> R<()> {
         loop {
             let s = self.simple()?;
+            out.append(&mut self.hoist);
             out.push(s);
             if self.eat(";") {
                 if matches!(self.cur(), Tok::Newline | Tok::Eof) {
@@ -280,6 +295,11 @@ impl<'a> Parser<'a> {
             "while" => {
                 self.p += 1;
                 let c = self.expr()?;
+                if !self.hoist.is_empty() {
+                    self.hoist.clear();
+                    let d = Diag::err("E113", s, "`yield` cannot be part of a loop condition").hint("use `while True:` and yield inside the loop");
+                    return self.fail(d);
+                }
                 let b = self.block()?;
                 let e = if self.eat_kw("else") { self.block()? } else { vec![] };
                 out.push(mk(self, SK::While(c, b, e)));
@@ -347,13 +367,18 @@ impl<'a> Parser<'a> {
             "with" => {
                 self.p += 1;
                 let mut items = vec![];
-                loop {
+                let paren = self.op("(") && self.with_ahead();
+                self.p += paren as usize;
+                while !(paren && self.op(")")) {
                     let e = self.expr()?;
-                    let t = if self.eat_kw("as") { Some(self.targets()?) } else { None };
+                    let t = if self.eat_kw("as") { Some(self.postfix()?) } else { None };
                     items.push((e, t));
                     if !self.eat(",") {
                         break;
                     }
+                }
+                if paren {
+                    self.expect(")")?;
                 }
                 let b = self.block()?;
                 out.push(mk(self, SK::With(items, b)));
@@ -433,6 +458,27 @@ impl<'a> Parser<'a> {
             vec![]
         };
         Ok(Stmt { k: SK::If(c, b, e), span: s.to(self.prev()) })
+    }
+
+    /// Does this `with (` hold a list of `as` items?
+    fn with_ahead(&self) -> bool {
+        let (mut i, mut d) = (1, 1);
+        let mut named = false;
+        loop {
+            match self.peek(i) {
+                Tok::Op("(" | "[" | "{") => d += 1,
+                Tok::Op(")" | "]" | "}") => {
+                    d -= 1;
+                    if d == 0 {
+                        return named && matches!(self.peek(i + 1), Tok::Op(":"));
+                    }
+                }
+                Tok::Name(n) if d == 1 && &**n == "as" => named = true,
+                Tok::Newline | Tok::Eof => return false,
+                _ => {}
+            }
+            i += 1;
+        }
     }
 
     fn match_ahead(&self) -> bool {
@@ -557,6 +603,7 @@ impl<'a> Parser<'a> {
     fn def(&mut self, decorators: Vec<Expr>) -> R<Rc<Func>> {
         self.p += 1;
         let (nm, sp) = self.ident()?;
+        self.type_params()?;
         self.expect("(")?;
         let params = self.params(")", true)?;
         self.expect(")")?;
@@ -576,7 +623,10 @@ impl<'a> Parser<'a> {
             span: sp,
             is_lambda: false,
             has_yield: Cell::new(y),
+            wrapped: Cell::new(false),
+            qual: Default::default(),
             scope: RefCell::default(),
+            plain: Default::default(),
         }))
     }
 
@@ -590,11 +640,7 @@ impl<'a> Parser<'a> {
                 }
                 continue;
             }
-            if self.op("**") {
-                let d = Diag::err("E109", self.span(), "`**kwargs` is not supported")
-                    .hint("take a dict parameter, or name each argument");
-                return self.fail(d);
-            }
+            let dstar = self.eat("**");
             let star = self.eat("*");
             if star && self.op(",") {
                 self.p += 1;
@@ -604,7 +650,7 @@ impl<'a> Parser<'a> {
             let (n, s) = self.ident()?;
             let ann = if anns && self.eat(":") { Some(self.expr()?) } else { None };
             let default = if self.eat("=") { Some(self.expr()?) } else { None };
-            v.push(Param { name: n, ann, default, span: s, star, kwonly, res: Cell::new(Res::Unresolved) });
+            v.push(Param { name: n, ann, default, span: s, star, dstar, kwonly: kwonly || dstar, res: Cell::new(Res::Unresolved) });
             if star {
                 kwonly = true;
             }
@@ -619,16 +665,14 @@ impl<'a> Parser<'a> {
         self.p += 1;
         let (nm, sp) = self.ident()?;
         let mut bases = vec![];
-        if self.op("[") {
-            let d = Diag::err("E110", self.span(), "generic classes are not supported yet")
-                .hint("drop the type parameters; field types are inferred");
-            return self.fail(d);
-        }
+        let mut kw = vec![];
+        self.type_params()?;
         if self.eat("(") {
             while !self.op(")") {
                 if matches!(self.peek(1), Tok::Op("=")) {
-                    self.p += 2;
-                    self.expr()?;
+                    let (n, _) = self.ident()?;
+                    self.p += 1;
+                    kw.push((n, self.expr()?));
                 } else {
                     bases.push(self.expr()?);
                 }
@@ -639,25 +683,70 @@ impl<'a> Parser<'a> {
             self.expect(")")?;
         }
         let body = self.block()?;
-        let (mut fields, mut methods) = (vec![], vec![]);
+        let (mut fields, mut methods, mut also, mut inner): (Vec<FieldDecl>, Vec<Rc<Func>>, _, _) = (vec![], vec![], vec![], vec![]);
         let doc = Self::doc(&body);
-        for (i, st) in body.into_iter().enumerate() {
+        for st in body {
             match st.k {
                 SK::Ann(Expr { k: EK::Name(n, _), span }, a, d) => {
                     fields.push(FieldDecl { name: n, ann: Some(a), default: d, span })
                 }
                 SK::Assign(t, v) if t.len() == 1 && matches!(t[0].k, EK::Name(..)) => {
                     if let EK::Name(n, _) = &t[0].k {
+                        if let EK::Name(old, _) = &v.k {
+                            if methods.iter().any(|m| m.name == *old) {
+                                also.push((n.clone(), old.clone()));
+                                continue;
+                            }
+                        }
                         fields.push(FieldDecl { name: n.clone(), ann: None, default: Some(v), span: t[0].span })
                     }
                 }
+                SK::Assign(t, v) if t.iter().all(|t| matches!(t.k, EK::Name(..))) => {
+                    for t in t {
+                        if let EK::Name(n, _) = &t.k {
+                            fields.push(FieldDecl { name: n.clone(), ann: None, default: Some(v.clone()), span: t.span })
+                        }
+                    }
+                }
+                SK::Assign(t, Expr { k: EK::Tuple(v), .. })
+                    if matches!(&t[..], [Expr { k: EK::Tuple(t), .. }] if t.len() == v.len() && t.iter().all(|t| matches!(t.k, EK::Name(..)))) =>
+                {
+                    let EK::Tuple(t) = &t[0].k else { unreachable!() };
+                    for (t, v) in t.iter().zip(v) {
+                        if let EK::Name(n, _) = &t.k {
+                            fields.push(FieldDecl { name: n.clone(), ann: None, default: Some(v), span: t.span })
+                        }
+                    }
+                }
                 SK::Def(f, _) => methods.push(f),
-                SK::Pass | SK::Expr(Expr { k: EK::Ellipsis, .. }) => {}
-                SK::Expr(Expr { k: EK::Str(_), .. }) if i == 0 => {}
+                SK::Class(c) => {
+                    let d = name(&format!("{nm}.{}", c.name), c.span);
+                    fields.push(FieldDecl { name: c.name.clone(), ann: None, default: Some(d), span: c.span });
+                    inner.push(c)
+                }
+                SK::Pass | SK::Expr(Expr { k: EK::Ellipsis | EK::Str(_), .. }) => {}
                 _ => self.diags.push(Diag::err("E111", st.span, "only fields and methods can appear in a class body")),
             }
         }
-        Ok(Rc::new(Class { id: self.id(), name: nm, bases, fields, methods, decorators, span: sp, doc }))
+        Ok(Rc::new(Class { id: self.id(), name: nm, shown: None, bases, fields, methods, also, inner, slot: Cell::new(Res::Unresolved), wrapped: Cell::new(false), qual: RefCell::new("".into()), kw, decorators, span: sp, doc }))
+    }
+
+    /// `[T, K: Hashable]` after a function or class name; the types are inferred, so it is skipped.
+    fn type_params(&mut self) -> R<()> {
+        if self.eat("[") {
+            while !self.op("]") {
+                let _ = self.eat("*") || self.eat("**");
+                self.ident()?;
+                if self.eat(":") {
+                    self.expr()?;
+                }
+                if !self.eat(",") {
+                    break;
+                }
+            }
+            self.expect("]")?;
+        }
+        Ok(())
     }
 
     fn dotted(&mut self) -> R<Rc<str>> {
@@ -698,9 +787,12 @@ impl<'a> Parser<'a> {
                 }
                 "raise" => {
                     self.p += 1;
-                    let v = if matches!(self.cur(), Tok::Newline | Tok::Eof) { None } else { Some(self.expr()?) };
+                    let mut v = if matches!(self.cur(), Tok::Newline | Tok::Eof) { None } else { Some(self.expr()?) };
                     if self.eat_kw("from") {
-                        self.expr()?;
+                        let c = self.expr()?;
+                        if let Some(e) = v.take() {
+                            v = Some(self.e(EK::Call(Box::new(name("__raise_from__", s)), vec![e, c], vec![]), s));
+                        }
                     }
                     return mk(self, SK::Raise(v));
                 }
@@ -764,10 +856,11 @@ impl<'a> Parser<'a> {
                     }
                     return mk(self, SK::From(m, v));
                 }
-                "type" if matches!(self.peek(1), Tok::Name(_)) && matches!(self.peek(2), Tok::Op("=")) => {
+                "type" if matches!(self.peek(1), Tok::Name(_)) && matches!(self.peek(2), Tok::Op("=" | "[")) => {
                     self.p += 1;
                     let (n, _) = self.ident()?;
-                    self.p += 1;
+                    self.type_params()?;
+                    self.expect("=")?;
                     let e = self.expr()?;
                     return mk(self, SK::TypeAlias(n, e));
                 }
@@ -792,7 +885,11 @@ impl<'a> Parser<'a> {
             for t in &ts {
                 self.check_target(t);
             }
-            return mk(self, SK::Assign(ts, v.unwrap()));
+            let v = v.unwrap();
+            if let Some(c) = self.record(&ts, &v) {
+                return mk(self, SK::Class(c));
+            }
+            return mk(self, SK::Assign(ts, v));
         }
         // `i++`
         if let (Tok::Op(a @ ("+" | "-")), Tok::Op(b)) = (self.cur().clone(), self.peek(1).clone()) {
@@ -818,6 +915,7 @@ impl<'a> Parser<'a> {
                 "^=" => Op::BitXor,
                 "<<=" => Op::Shl,
                 ">>=" => Op::Shr,
+                "@=" => Op::MatMul,
                 _ => return mk(self, SK::Expr(e)),
             };
             self.p += 1;
@@ -825,6 +923,122 @@ impl<'a> Parser<'a> {
             return mk(self, SK::Aug(e, op, v));
         }
         mk(self, SK::Expr(e))
+    }
+
+    /// `P = namedtuple("P", "x y")` and `C = Enum("C", "RED BLUE")`, written out as the class they make.
+    fn record(&self, ts: &[Expr], v: &Expr) -> Option<Rc<Class>> {
+        let ([Expr { k: EK::Name(n, _), span }], EK::Call(f, a, kw)) = (ts, &v.k) else { return None };
+        let (EK::Name(what, _) | EK::Attr(_, what)) = &f.k else { return None };
+        let [Expr { k: EK::Str(shown), .. }, list] = &a[..] else { return None };
+        if &**what == "make_dataclass" {
+            return self.made(n, shown, *span, list, kw, v.span);
+        }
+        if !matches!(&**what, "namedtuple" | "Enum" | "IntEnum" | "NamedTuple") {
+            return None;
+        }
+        let mut names: Vec<(Rc<str>, Option<Expr>)> = vec![];
+        match &list.k {
+            EK::Str(s) => names.extend(s.split([' ', ',']).filter(|x| !x.is_empty()).map(|x| (x.into(), None))),
+            EK::List(v) | EK::Tuple(v) => {
+                for x in v {
+                    match &x.k {
+                        EK::Str(s) => names.push((s.clone(), None)),
+                        EK::Tuple(p) => match &p[..] {
+                            [Expr { k: EK::Str(s), .. }, t] => names.push((s.clone(), Some(t.clone()))),
+                            _ => return None,
+                        },
+                        _ => return None,
+                    }
+                }
+            }
+            _ => return None,
+        }
+        let mut defaults = vec![];
+        for (k, d) in kw {
+            match (&**k, &d.k) {
+                ("defaults", EK::Tuple(v) | EK::List(v)) => defaults = v.clone(),
+                _ => return None,
+            }
+        }
+        let s = v.span;
+        let tuple = matches!(&**what, "namedtuple" | "NamedTuple");
+        let skip = names.len().checked_sub(defaults.len())?;
+        let fields = names
+            .into_iter()
+            .enumerate()
+            .map(|(i, (n, t))| {
+                let ann = if what.starts_with('N') { t.clone() } else { None };
+                FieldDecl {
+                    name: n,
+                    ann: tuple.then(|| ann.unwrap_or_else(|| name("Any", s))),
+                    default: match tuple {
+                        true => i.checked_sub(skip).map(|i| defaults[i].clone()),
+                        false => Some(t.unwrap_or(Expr { k: EK::Int(i as i64 + 1), span: s })),
+                    },
+                    span: s,
+                }
+            })
+            .collect();
+        Some(Rc::new(Class {
+            id: self.id(),
+            name: n.clone(),
+            shown: (shown != n).then(|| shown.clone()),
+            bases: vec![name(if tuple { "NamedTuple" } else { what }, s)],
+            fields,
+            methods: vec![],
+            also: vec![],
+            inner: vec![],
+            slot: Cell::new(Res::Unresolved),
+            wrapped: Cell::new(false),
+            qual: RefCell::new(n.clone()),
+            kw: vec![],
+            decorators: vec![],
+            span: *span,
+            doc: None,
+        }))
+    }
+
+    /// `P = make_dataclass("P", ["x", ("y", int), ("z", int, 0)])`.
+    fn made(&self, n: &Rc<str>, shown: &Rc<str>, span: Span, list: &Expr, kw: &[(Rc<str>, Expr)], s: Span) -> Option<Rc<Class>> {
+        let (EK::List(v) | EK::Tuple(v)) = &list.k else { return None };
+        let mut fields = vec![];
+        for x in v {
+            let (nm, ann, default) = match &x.k {
+                EK::Str(t) => (t.clone(), name("Any", s), None),
+                EK::Tuple(p) => match &p[..] {
+                    [Expr { k: EK::Str(t), .. }, a] => (t.clone(), a.clone(), None),
+                    [Expr { k: EK::Str(t), .. }, a, d] => (t.clone(), a.clone(), Some(d.clone())),
+                    _ => return None,
+                },
+                _ => return None,
+            };
+            fields.push(FieldDecl { name: nm, ann: Some(ann), default, span: x.span });
+        }
+        let (mut bases, mut opts) = (vec![], vec![]);
+        for (k, e) in kw {
+            match (&**k, &e.k) {
+                ("bases", EK::Tuple(b)) => bases = b.clone(),
+                ("namespace" | "module", _) => return None,
+                _ => opts.push((k.clone(), e.clone())),
+            }
+        }
+        Some(Rc::new(Class {
+            id: self.id(),
+            name: n.clone(),
+            shown: (shown != n).then(|| shown.clone()),
+            bases,
+            fields,
+            methods: vec![],
+            also: vec![],
+            inner: vec![],
+            slot: Cell::new(Res::Unresolved),
+            wrapped: Cell::new(false),
+            qual: RefCell::new(n.clone()),
+            kw: vec![],
+            decorators: vec![Expr { k: EK::Call(Box::new(name("dataclass", s)), vec![], opts), span: s }],
+            span,
+            doc: None,
+        }))
     }
 
     fn check_target(&mut self, t: &Expr) {
@@ -915,15 +1129,27 @@ impl<'a> Parser<'a> {
                 doc: None,
                 is_lambda: true,
                 has_yield: Cell::new(false),
+                qual: Default::default(),
+                wrapped: Cell::new(false),
                 scope: RefCell::default(),
+                plain: Default::default(),
             };
             return Ok(Expr { k: EK::Lambda(Rc::new(f)), span: sp });
         }
         if self.kw("yield") {
             *self.yields.last_mut().unwrap() = true;
-            let d = Diag::err("E113", s, "generators (`yield`) are not supported")
-                .hint("build a list and return it: `out.append(x)` instead of `yield x`, then `return out`");
-            return self.fail(d);
+            self.p += 1;
+            let y = if self.eat_kw("from") {
+                EK::YieldFrom(Box::new(self.expr()?))
+            } else if matches!(self.cur(), Tok::Newline | Tok::Eof | Tok::Dedent | Tok::Op(")" | "]" | "=" | ";" | ",")) {
+                EK::Yield(None)
+            } else {
+                EK::Yield(Some(Box::new(self.expr_list()?)))
+            };
+            let y = self.e(y, s);
+            let t = name(&format!("yield.{}", self.hoist.len()), y.span);
+            self.hoist.push(Stmt { span: y.span, k: SK::Assign(vec![t.clone()], y) });
+            return Ok(t);
         }
         if self.kw("await") {
             let d = Diag::err("E107", s, "async code is not supported").hint("call the function directly");
@@ -1032,7 +1258,7 @@ impl<'a> Parser<'a> {
             &[("&", Op::BitAnd)],
             &[("<<", Op::Shl), (">>", Op::Shr)],
             &[("+", Op::Add), ("-", Op::Sub)],
-            &[("*", Op::Mul), ("/", Op::Div), ("//", Op::FloorDiv), ("%", Op::Mod)],
+            &[("*", Op::Mul), ("/", Op::Div), ("//", Op::FloorDiv), ("%", Op::Mod), ("@", Op::MatMul)],
         ];
         if level == L.len() {
             return self.unary();
@@ -1100,10 +1326,8 @@ impl<'a> Parser<'a> {
                 while !self.op(")") {
                     let as_ = self.span();
                     if self.eat("**") {
-                        let d = Diag::err("E109", as_, "`**` unpacking in calls is not supported").hint("pass each argument by name");
-                        return self.fail(d);
-                    }
-                    if self.eat("*") {
+                        kw.push(("**".into(), self.expr()?));
+                    } else if self.eat("*") {
                         let x = self.expr()?;
                         args.push(self.e(EK::Star(Box::new(x)), as_));
                     } else if matches!(self.cur(), Tok::Name(_)) && matches!(self.peek(1), Tok::Op("=")) {
@@ -1220,6 +1444,7 @@ impl<'a> Parser<'a> {
                         base: off - 1,
                         next_id: self.next_id,
                         yields: vec![false],
+                        hoist: vec![],
                     };
                     let e = p.expr_list();
                     if e.is_ok() && !p.op(")") {
@@ -1253,6 +1478,14 @@ impl<'a> Parser<'a> {
             Tok::Float(f) => {
                 self.p += 1;
                 Ok(self.e(EK::Float(f), s))
+            }
+            Tok::Bytes(_) => {
+                let mut o = vec![];
+                while let Tok::Bytes(b) = self.cur().clone() {
+                    self.p += 1;
+                    o.extend_from_slice(&b)
+                }
+                Ok(self.e(EK::Bytes(o.into()), s))
             }
             Tok::Str(_) | Tok::FStr(_) => {
                 let mut parts: Vec<FPart> = vec![];
@@ -1371,5 +1604,15 @@ impl<'a> Parser<'a> {
             }
             _ => self.unexpected("an expression"),
         }
+    }
+}
+
+/// Parse a quoted annotation such as `"Node | None"`.
+pub fn parse_type(s: &str, span: Span) -> (Option<Expr>, ()) {
+    let (b, _) = parse(&format!("_: {s}\n"), 0, &Cell::new(1 << 30));
+    let _ = span;
+    match b.into_iter().next().map(|s| s.k) {
+        Some(SK::Ann(_, a, _)) => (Some(a), ()),
+        _ => (None, ()),
     }
 }

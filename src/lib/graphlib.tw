@@ -1,0 +1,83 @@
+class graphlib__CycleError(ValueError):
+    pass
+
+class graphlib__TopologicalSorter:
+    def __init__(self, graph=None):
+        self.need = {}
+        self.out = {}
+        self.ready = None
+        for n, ps in (graph or {}).items():
+            self.add(n, *ps)
+
+    def add(self, node, *preds):
+        if self.ready is not None:
+            raise ValueError("Nodes cannot be added after a call to prepare()")
+        self.need.setdefault(node, 0)
+        self.out.setdefault(node, [])
+        self.need[node] += len(preds)
+        for p in preds:
+            self.need.setdefault(p, 0)
+            self.out.setdefault(p, []).append(node)
+
+    def prepare(self):
+        if self.ready is not None:
+            raise ValueError("cannot prepare() more than once")
+        self.ready = [n for n, k in self.need.items() if k == 0]
+        self.left = len(self.need)
+        self.busy = 0
+        c = self._cycle()
+        if c:
+            raise graphlib__CycleError("nodes are in a cycle", c)
+
+    def _cycle(self):
+        seen = set()
+        for n in self.out:
+            if n in seen:
+                continue
+            path, at, its = [n], {n: 0}, [iter(self.out[n])]
+            seen.add(n)
+            while path:
+                for m in its[-1]:
+                    if m in at:
+                        return path[at[m]:] + [m]
+                    if m not in seen:
+                        seen.add(m)
+                        at[m] = len(path)
+                        path.append(m)
+                        its.append(iter(self.out[m]))
+                        break
+                else:
+                    del at[path.pop()]
+                    its.pop()
+        return None
+
+    def get_ready(self):
+        if self.ready is None:
+            raise ValueError("prepare() must be called first")
+        r = tuple(self.ready)
+        self.ready = []
+        self.busy += len(r)
+        return r
+
+    def is_active(self):
+        if self.ready is None:
+            raise ValueError("prepare() must be called first")
+        return bool(self.ready) or self.busy > 0
+
+    def __bool__(self):
+        return self.is_active()
+
+    def done(self, *nodes):
+        for n in nodes:
+            self.busy -= 1
+            for m in self.out[n]:
+                self.need[m] -= 1
+                if self.need[m] == 0:
+                    self.ready.append(m)
+
+    def static_order(self):
+        self.prepare()
+        while self.is_active():
+            r = self.get_ready()
+            yield from r
+            self.done(*r)

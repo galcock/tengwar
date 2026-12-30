@@ -1,3 +1,7 @@
+> **This is the first Tengwar, from February 2026, kept as it was.** The language in use now is
+> [Tengwar 1.0](https://github.com/galcock/tengwar). The token savings claimed in this folder were
+> counted badly and are wrong. [What we got wrong](https://www.tengwar.ai/about) has the details.
+
 # Tengwar
 
 **The programming language built for AI.**

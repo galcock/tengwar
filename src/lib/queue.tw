@@ -1,0 +1,73 @@
+class queue__Empty(Exception):
+    pass
+
+class queue__Full(Exception):
+    pass
+
+class queue__Queue:
+    def __init__(self, maxsize=0):
+        self.maxsize = maxsize
+        self.queue = collections.deque()
+        self.unfinished_tasks = 0
+
+    def _put(self, x):
+        self.queue.append(x)
+
+    def _get(self):
+        return self.queue.popleft()
+
+    def qsize(self):
+        return len(self.queue)
+
+    def empty(self):
+        return not self.queue
+
+    def full(self):
+        return 0 < self.maxsize <= len(self.queue)
+
+    def put(self, x, block=True, timeout=None):
+        if self.full():
+            raise queue__Full
+        self._put(x)
+        self.unfinished_tasks += 1
+
+    def get(self, block=True, timeout=None):
+        if not self.queue:
+            raise queue__Empty
+        return self._get()
+
+    def put_nowait(self, x):
+        self.put(x)
+
+    def get_nowait(self):
+        return self.get()
+
+    def task_done(self):
+        if self.unfinished_tasks <= 0:
+            raise ValueError("task_done() called too many times")
+        self.unfinished_tasks -= 1
+
+    def join(self):
+        pass
+
+class queue__SimpleQueue(queue__Queue):
+    pass
+
+class queue__LifoQueue(queue__Queue):
+    def __init__(self, maxsize=0):
+        super().__init__(maxsize)
+        self.queue = []
+
+    def _get(self):
+        return self.queue.pop()
+
+class queue__PriorityQueue(queue__Queue):
+    def __init__(self, maxsize=0):
+        super().__init__(maxsize)
+        self.queue = []
+
+    def _put(self, x):
+        heapq__heappush(self.queue, x)
+
+    def _get(self):
+        return heapq__heappop(self.queue)

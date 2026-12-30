@@ -1,0 +1,32 @@
+class hmac__HMAC:
+    def __init__(self, key, msg=None, digestmod=""):
+        if not digestmod:
+            raise TypeError("Missing required argument 'digestmod'.")
+        h = hashlib___Hash(digestmod.lower().replace("-", "")) if isinstance(digestmod, str) else digestmod()
+        self._n = h.name
+        self.name = "hmac-" + h.name
+        self.digest_size = h.digest_size
+        self.block_size = h.block_size
+        if len(key) > h.block_size:
+            key = hashlib._digest(h.name, key)
+        key = bytes(key) + b"\0" * (h.block_size - len(key))
+        self._i = bytes([b ^ 0x36 for b in key]) + (msg or b"")
+        self._o = bytes([b ^ 0x5c for b in key])
+
+    def update(self, msg):
+        self._i += msg
+
+    def digest(self):
+        return hashlib._digest(self._n, self._o + hashlib._digest(self._n, self._i))
+
+    def hexdigest(self):
+        return self.digest().hex()
+
+def hmac__new(key, msg=None, digestmod=""):
+    return hmac__HMAC(key, msg, digestmod)
+
+def hmac__digest(key, msg, digest):
+    return hmac__HMAC(key, msg, digest).digest()
+
+def hmac__compare_digest(a, b):
+    return a == b

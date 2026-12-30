@@ -1,0 +1,6 @@
+class re__PatternError(Exception):
+    def __init__(self, msg, pattern=None, pos=None):
+        super().__init__(msg)
+        self.msg = msg
+        self.pattern = pattern
+        self.pos = pos

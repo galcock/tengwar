@@ -29,6 +29,7 @@ pub enum Op {
     BitXor,
     Shl,
     Shr,
+    MatMul,
 }
 impl Op {
     pub fn sym(self) -> &'static str {
@@ -45,6 +46,7 @@ impl Op {
             Op::BitXor => "^",
             Op::Shl => "<<",
             Op::Shr => ">>",
+            Op::MatMul => "@",
         }
     }
 }
@@ -99,6 +101,8 @@ pub enum Res {
     /// Top-level function that is never rebound.
     Func(u32),
     Class(u32),
+    /// Another name from the body of this class.
+    Member(u32),
     /// Index into `Module::builtins`.
     Builtin(u32),
     /// Root of a dotted library path; index into `Module::lib`.
@@ -139,6 +143,7 @@ pub enum EK {
     BigInt(Rc<str>),
     Float(f64),
     Str(Rc<str>),
+    Bytes(Rc<[u8]>),
     FStr(Vec<FPart>),
     Bool(bool),
     None,
@@ -163,6 +168,8 @@ pub enum EK {
     IfExp(Box<Expr>, Box<Expr>, Box<Expr>),
     Walrus(Box<Expr>, Box<Expr>),
     Star(Box<Expr>),
+    Yield(Option<Box<Expr>>),
+    YieldFrom(Box<Expr>),
 }
 
 #[derive(Clone, Debug)]
@@ -172,6 +179,8 @@ pub struct Param {
     pub default: Option<Expr>,
     pub span: Span,
     pub star: bool,
+    /// `**name`
+    pub dstar: bool,
     pub kwonly: bool,
     pub res: Cell<Res>,
 }
@@ -188,8 +197,14 @@ pub struct Func {
     pub doc: Option<(Rc<str>, Span)>,
     pub is_lambda: bool,
     pub has_yield: Cell<bool>,
+    /// `outer.<locals>.inner`, for functions inside functions.
+    pub qual: std::cell::RefCell<Option<Rc<str>>>,
+    /// A decorator of the program's own replaces this function.
+    pub wrapped: Cell<bool>,
     /// Filled in by `resolve`.
     pub scope: std::cell::RefCell<Scope>,
+    /// Set at the first call: 1 when calls need care, otherwise two more than the number of slots.
+    pub plain: Cell<u32>,
 }
 
 #[derive(Debug, Default, Clone)]
@@ -208,9 +223,22 @@ pub struct Scope {
 pub struct Class {
     pub id: u32,
     pub name: Rc<str>,
+    /// `P = namedtuple("Point", ...)` prints as `Point`.
+    pub shown: Option<Rc<str>>,
     pub bases: Vec<Expr>,
     pub fields: Vec<FieldDecl>,
     pub methods: Vec<Rc<Func>>,
+    /// `__radd__ = __add__`: another name for a method.
+    pub also: Vec<(Rc<str>, Rc<str>)>,
+    /// Classes defined inside this one.
+    pub inner: Vec<Rc<Class>>,
+    /// `Outer.Inner` or `make.<locals>.Thing`
+    pub qual: std::cell::RefCell<Rc<str>>,
+    /// The variable that holds a class defined inside a function or block.
+    pub slot: Cell<Res>,
+    pub wrapped: Cell<bool>,
+    /// `metaclass=...` and other class keywords.
+    pub kw: Vec<(Rc<str>, Expr)>,
     pub decorators: Vec<Expr>,
     pub span: Span,
     pub doc: Option<(Rc<str>, Span)>,
@@ -333,6 +361,8 @@ pub struct Module {
     pub from_imports: std::collections::HashMap<Rc<str>, (Rc<str>, Rc<str>)>,
     /// Spans at or past this offset belong to library code, not the user's file.
     pub user_len: u32,
+    /// The program looks at what caused an exception.
+    pub asks_cause: bool,
 }
 
 impl Module {
@@ -368,8 +398,21 @@ impl Module {
     }
 }
 
+/// The same `Rc` for the same name, so that comparing two names is mostly comparing two pointers.
+pub fn intern(n: &str) -> Rc<str> {
+    thread_local! { static ALL: std::cell::RefCell<std::collections::HashSet<Rc<str>>> = Default::default(); }
+    ALL.with(|a| {
+        let mut a = a.borrow_mut();
+        if let Some(x) = a.get(n) {
+            return x.clone();
+        }
+        let x: Rc<str> = n.into();
+        a.insert(x.clone());
+        x
+    })
+}
 pub fn name(n: &str, span: Span) -> Expr {
-    Expr { k: EK::Name(n.into(), Cell::new(Res::Unresolved)), span }
+    Expr { k: EK::Name(intern(n), Cell::new(Res::Unresolved)), span }
 }
 
 // ---------------------------------------------------------------- diagnostics

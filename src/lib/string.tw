@@ -1,0 +1,36 @@
+class string__Template:
+    def __init__(self, template):
+        self.template = template
+
+    def _sub(self, args, kw, safe):
+        d = {**(args[0] if args else {}), **kw}
+
+        def one(m):
+            if m[1]:
+                return "$"
+            n = m[2] or m[3]
+            if n:
+                if n in d:
+                    return str(d[n])
+                if safe:
+                    return m[0]
+                raise KeyError(n)
+            if safe:
+                return m[0]
+            head = self.template[:m.start()]
+            raise ValueError(f"Invalid placeholder in string: line {head.count(chr(10)) + 1}, col {len(head) - head.rfind(chr(10))}")
+
+        return re.sub(r"\$(?:(\$)|([_a-zA-Z][_a-zA-Z0-9]*)|\{([_a-zA-Z][_a-zA-Z0-9]*)\}|)", one, self.template)
+
+    def substitute(self, *a, **k):
+        return self._sub(a, k, False)
+
+    def safe_substitute(self, *a, **k):
+        return self._sub(a, k, True)
+
+class string__Formatter:
+    def format(self, s, *a, **k):
+        return s.format(*a, **k)
+
+    def vformat(self, s, a, k):
+        return s.format(*a, **k)

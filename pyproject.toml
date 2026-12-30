@@ -1,0 +1,35 @@
+[build-system]
+requires = ["maturin>=1.8,<2"]
+build-backend = "maturin"
+
+[project]
+name = "tengwar"
+version = "1.0.0"
+description = "The programming language for AI: Python syntax, type-checked and tested before it runs, compiled to machine code, sandboxed. Includes an MCP server."
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+requires-python = ">=3.8"
+keywords = ["ai", "llm", "agents", "programming-language", "compiler", "jit", "sandbox", "code-interpreter", "mcp", "property-testing"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Rust",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+    "Topic :: Software Development :: Compilers",
+    "Topic :: Software Development :: Interpreters",
+    "Topic :: Software Development :: Testing",
+]
+
+[project.urls]
+Homepage = "https://www.tengwar.ai"
+Documentation = "https://www.tengwar.ai/docs"
+Benchmarks = "https://www.tengwar.ai/benchmarks"
+Playground = "https://www.tengwar.ai/playground"
+Repository = "https://github.com/galcock/tengwar"
+
+[tool.maturin]
+bindings = "bin"
+python-source = "python"
+strip = true

@@ -1,0 +1,78 @@
+class uuid__UUID:
+    def __init__(self, hex=None, bytes=None, int=None, version=None):
+        if int is not None:
+            n = int
+        elif bytes is not None:
+            n = uuid___num(bytes)
+        else:
+            h = hex.replace("urn:", "").replace("uuid:", "").strip("{}").replace("-", "")
+            if len(h) != 32:
+                raise ValueError("badly formed hexadecimal UUID string")
+            n = uuid___hex(h)
+        if version is not None:
+            n = n & ~(0xc000 << 48) | 0x8000 << 48
+            n = n & ~(0xf000 << 64) | version << 76
+        self.int = n
+
+    @property
+    def hex(self):
+        return f"{self.int:032x}"
+
+    @property
+    def bytes(self):
+        return self.int.to_bytes(16, "big")
+
+    @property
+    def version(self):
+        return self.int >> 76 & 0xf
+
+    @property
+    def urn(self):
+        return "urn:uuid:" + str(self)
+
+    def __str__(self):
+        h = self.hex
+        return f"{h[:8]}-{h[8:12]}-{h[12:16]}-{h[16:20]}-{h[20:]}"
+
+    def __repr__(self):
+        return f"UUID('{self}')"
+
+    def __eq__(self, o):
+        return self.int == o.int if isinstance(o, uuid__UUID) else NotImplemented
+
+    def __lt__(self, o):
+        return self.int < o.int if isinstance(o, uuid__UUID) else NotImplemented
+
+    def __hash__(self):
+        return hash(self.int)
+
+    def __int__(self):
+        return self.int
+
+def uuid___num(b):
+    return int.from_bytes(b, "big")
+
+def uuid___hex(h):
+    return int(h, 16)
+
+def uuid__uuid4():
+    return uuid__UUID(bytes=secrets._bytes(16), version=4)
+
+def uuid__uuid1(node=None, clock_seq=None):
+    t = time.time_ns() // 100 + 0x01b21dd213814000
+    n = (t & 0xffffffff) << 96 | (t >> 32 & 0xffff) << 80 | (t >> 48 & 0xfff) << 64 | uuid___num(secrets._bytes(8))
+    return uuid__UUID(int=n, version=1)
+
+def uuid__uuid5(ns, name):
+    b = name.encode() if isinstance(name, str) else name
+    return uuid__UUID(bytes=hashlib._digest("sha1", ns.bytes + b)[:16], version=5)
+
+def uuid__uuid3(ns, name):
+    b = name.encode() if isinstance(name, str) else name
+    return uuid__UUID(bytes=hashlib._digest("md5", ns.bytes + b)[:16], version=3)
+
+def uuid___const_NAMESPACE_DNS():
+    return uuid__UUID("6ba7b810-9dad-11d1-80b4-00c04fd430c8")
+
+def uuid___const_NAMESPACE_URL():
+    return uuid__UUID("6ba7b811-9dad-11d1-80b4-00c04fd430c8")

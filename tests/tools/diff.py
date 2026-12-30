@@ -2,7 +2,7 @@
 import subprocess, sys, os, glob, difflib
 from concurrent.futures import ThreadPoolExecutor
 here = os.path.dirname(os.path.abspath(__file__))
-exe = os.path.join(here, "../../target/release/tengwar")
+exe = os.environ.get("TENGWAR") or os.path.join(here, "../../target/release/tengwar")
 args = [a for a in sys.argv[1:] if not a.endswith(".tw")]
 files = [a for a in sys.argv[1:] if a.endswith(".tw")] or sorted(glob.glob(os.path.join(here, "../cases/*.tw")))
 def one(f):

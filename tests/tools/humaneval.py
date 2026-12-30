@@ -3,7 +3,7 @@ usage: humaneval.py <HumanEval.jsonl.gz> [tengwar args...]"""
 import gzip, json, subprocess, sys, os, tempfile, collections
 from concurrent.futures import ThreadPoolExecutor
 here = os.path.dirname(os.path.abspath(__file__))
-exe = os.path.join(here, "../../target/release/tengwar")
+exe = os.environ.get("TENGWAR") or os.path.join(here, "../../target/release/tengwar")
 rows = [json.loads(l) for l in gzip.open(sys.argv[1])]
 args = sys.argv[2:]
 tmp = tempfile.mkdtemp()
