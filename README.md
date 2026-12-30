@@ -59,7 +59,7 @@ tengwar.check(code)["diagnostics"]
 tengwar.fix(code)["code"]
 ```
 
-From JavaScript, in Node, Deno or the browser (`npm install tengwar-lang`):
+From JavaScript, in Node, Deno or the browser (`npm install https://www.tengwar.ai/tengwar-lang-1.0.0.tgz`):
 
 ```js
 import { run, check, tools } from "tengwar-lang";

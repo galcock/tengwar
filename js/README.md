@@ -3,7 +3,7 @@
 Run, check and fix model-written Python in a WebAssembly sandbox. No dependencies, no network, no file access. This is [Tengwar](https://www.tengwar.ai), the programming language for AI, for JavaScript.
 
 ```bash
-npm install tengwar-lang
+npm install https://www.tengwar.ai/tengwar-lang-1.0.0.tgz
 ```
 
 ```js

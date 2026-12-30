@@ -74,6 +74,22 @@ jobs:
       - run: python tests/tools/diff.py --engine=interp
       - run: cd "$RUNNER_TEMP" && python -c "import tengwar; r = tengwar.run('print(2 ** 10)'); print(r); assert r['stdout'] == '1024\n'"
       - run: python tests/tools/mcp.py
+  # The JavaScript package is a file of the GitHub release. www.tengwar.ai points to it.
+  github:
+    needs: [wasm, check]
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v5
+        with:
+          name: npm
+          path: js
+      - run: cd js && npm pack
+      - run: gh release create "$GITHUB_REF_NAME" js/*.tgz --repo "$GITHUB_REPOSITORY" --title "Tengwar ${GITHUB_REF_NAME#v}" --generate-notes
+        env:
+          GH_TOKEN: ${{ github.token }}
   publish:
     needs: [wheels, wasm, check]
     if: startsWith(github.ref, 'refs/tags/')
