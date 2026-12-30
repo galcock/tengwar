@@ -1,5 +1,4 @@
-# Builds the packages for every platform when a version tag is pushed, and publishes them
-# once the `release` environment is approved.
+# Builds the packages for every platform, and publishes them to PyPI when a version tag is pushed.
 name: release
 on:
   push:
